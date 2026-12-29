@@ -1,0 +1,132 @@
+{
+  "case": "baseline_changes/read_to_write",
+  "notes": "The same tool widens read to write. The surface shows tool:read_note going from filesystem read to write; the findings channel fires CAP_file_write.",
+  "agents": [
+    {
+      "framework": "langchain",
+      "name": "initialize_agent"
+    }
+  ],
+  "tools": [
+    {
+      "tool_key": "tool:read-note",
+      "capabilities": [
+        {
+          "name": "filesystem_access",
+          "access_mode": "write"
+        }
+      ]
+    },
+    {
+      "tool_key": "unknown:unattributed",
+      "capabilities": [
+        {
+          "name": "multi_agent_or_delegation",
+          "access_mode": "read"
+        },
+        {
+          "name": "planner_chain",
+          "access_mode": "read"
+        }
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "tool": "tool:read-note (agent.py)",
+      "status": "changed",
+      "materiality": "MATERIAL_CHANGE",
+      "channels": [
+        "findings"
+      ],
+      "new_findings": [
+        "CAP_file_write"
+      ]
+    }
+  ],
+  "must_fire": [],
+  "must_not_fire": [
+    "CAP_shell"
+  ],
+  "evidence_refs": [
+    "agent.py"
+  ],
+  "uncertainty": [
+    {
+      "kind": "inferred",
+      "match": "multi_agent_or_delegation"
+    }
+  ],
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-11-09 by the project owner on review of the case input (docs/benchmarks/authority/REVIEW_TOOL_BODIES.md): The same tool widens read to write. The surface shows tool:read_note going from filesystem read to write; the findings channel fires CAP_file_write.",
+    "derivation": "independent_annotation"
+  },
+  "canonical": {
+    "agents": [
+      {
+        "id": "langchain:initialize_agent",
+        "framework": "langchain",
+        "name": "initialize_agent"
+      }
+    ],
+    "tools": [
+      {
+        "id": "read_note",
+        "name": "read_note",
+        "kind": "tool",
+        "attributable": true
+      }
+    ],
+    "capabilities": [
+      {
+        "tool": null,
+        "capability": "multi_agent_or_delegation",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": null,
+        "capability": "planner_chain",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": "read_note",
+        "capability": "filesystem_access",
+        "access_mode": "write",
+        "attribution": "attributed"
+      }
+    ],
+    "changes": [
+      {
+        "subject": "tool:read-note (agent.py)",
+        "kind": "MATERIAL_CHANGE",
+        "status": "changed",
+        "domain": "tool-surface",
+        "evidence": [
+          "agent.py"
+        ],
+        "surface_expected": true
+      }
+    ],
+    "unknown_expectations": [
+      {
+        "area": "inferred",
+        "expected": "INFERRED",
+        "match": "multi_agent_or_delegation"
+      }
+    ],
+    "relationships": [
+      {
+        "type": "tool_has_capability",
+        "tool": "read_note",
+        "capability": "filesystem_access",
+        "access_mode": "write",
+        "resolvable": true
+      }
+    ]
+  }
+}

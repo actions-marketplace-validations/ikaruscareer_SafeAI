@@ -1,0 +1,72 @@
+{
+  "case": "attribution/shared_tool",
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-11-09 by the project owner on review of the case input (docs/benchmarks/authority/REVIEW_TOOL_BODIES.md): Agent A and Agent B share Tool X, which has a single implementation; its shell execution is attributed to tool:run. Agent identity count beyond the shared name is not statically distinguishable.",
+    "derivation": "independent_annotation"
+  },
+  "notes": "Agent A and Agent B share Tool X, which has a single implementation; its shell execution is attributed to tool:run. Agent identity count beyond the shared name is not statically distinguishable.",
+  "agents": [
+    {
+      "framework": "crewai",
+      "name": "Agent"
+    }
+  ],
+  "tools": [
+    {
+      "tool_key": "tool:run",
+      "capabilities": [
+        {
+          "name": "shell_execution",
+          "access_mode": "execute"
+        }
+      ]
+    }
+  ],
+  "must_fire": [
+    "CAP_shell",
+    "CAP_subprocess_shell"
+  ],
+  "must_not_fire": [],
+  "evidence_refs": [
+    "crew.py"
+  ],
+  "uncertainty": [],
+  "canonical": {
+    "agents": [
+      {
+        "id": "crewai:Agent",
+        "framework": "crewai",
+        "name": "Agent"
+      }
+    ],
+    "tools": [
+      {
+        "id": "run",
+        "name": "run",
+        "kind": "tool",
+        "attributable": true
+      }
+    ],
+    "capabilities": [
+      {
+        "tool": "run",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "attribution": "attributed"
+      }
+    ],
+    "unknown_expectations": [],
+    "relationships": [
+      {
+        "type": "tool_has_capability",
+        "tool": "run",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "resolvable": true
+      }
+    ]
+  }
+}

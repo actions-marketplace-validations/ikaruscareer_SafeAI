@@ -21,12 +21,19 @@ rejects malformed entries before evaluation).
 Metadata-only fields (recorded, never enforced): ``commit_range``,
 ``compensating_controls``, ``review_trigger``. They document intent;
 SafeAI does not watch the repository for trigger events.
+
+Approval metadata (v2.12): an optional ``approval`` block (approver,
+approval date, escalation owner; see ``safeai.kya.approval``). It never
+changes ``state``; each evaluation carries ``approval`` and
+``approval_state``, which ``--require-approval`` gates on.
 """
 
 import os
 from datetime import UTC, datetime
 
 import yaml
+
+from safeai.kya.approval import ApprovalError, approval_state, parse_approval
 
 DEFAULT_EXCEPTIONS_PATH = os.path.join(".safeai", "exceptions.yml")
 
@@ -136,6 +143,10 @@ def load_exceptions(path):
         expires_at = None
         if raw.get("expires_at"):
             expires_at = _parse_date(raw["expires_at"], "expires_at", exception_id)
+        try:
+            approval = parse_approval(raw.get("approval"), expires=expires_at, today=today)
+        except ApprovalError as exc:
+            raise ExceptionError(f"Exception {exception_id!r}: {exc}.") from exc
         entries.append({
             "exception_id": str(exception_id),
             "target_type": target_type,
@@ -150,6 +161,7 @@ def load_exceptions(path):
             "expires_at": expires_at.isoformat() if expires_at else None,
             "expired": bool(expires_at and expires_at < today),
             "review_trigger": [str(t) for t in triggers],
+            "approval": approval,
         })
 
     return entries, []
@@ -193,6 +205,13 @@ def evaluate_exceptions(entries, findings, escalations, policy_ids=(),
     scanned project is known by (project id, directory name, remote
     fingerprint); repository scope is enforced only against these, and
     an absent identity is recorded — never treated as a match.
+
+    ``scope_verified`` reports whether a declared repository scope could
+    be checked: ``None`` when none was declared, ``True`` when it was
+    checked against a known identity, ``False`` when one was declared and
+    no identity was available. ``False`` means the entry stayed active
+    without its scope being confirmed, which ``--strict-exceptions``
+    refuses (#196).
     """
     live = _live_targets(findings, escalations, policy_ids, changed_tool_keys)
     evaluations = []
@@ -211,6 +230,10 @@ def evaluate_exceptions(entries, findings, escalations, policy_ids=(),
                 "expires_at": entry.get("expires_at"),
                 "compensating_controls": entry.get("compensating_controls") or [],
                 "review_trigger": entry.get("review_trigger") or [],
+                "scope_verified": None,
+                "approval": entry.get("approval"),
+                "approval_state": approval_state(entry.get("approval"),
+                                                 entry.get("risk_owner")),
                 "warnings": [
                     (
                         f"Exception {entry.get('exception_id')} has unknown target_type "
@@ -234,21 +257,38 @@ def evaluate_exceptions(entries, findings, escalations, policy_ids=(),
             )
         else:
             state = "active"
+        # ``scope_verified`` is tri-state and deliberately separate from
+        # ``state``: None when the entry declares no repository scope, True
+        # when a declared scope was checked against a known identity, False
+        # when one was declared and could not be checked at all.
+        #
+        # The False case is a fail-open. With no identity the evaluator cannot
+        # tell an exception scoped to *this* project from one scoped to
+        # somebody else's, so both stay active and suppress. The state is left
+        # alone here to keep that long-standing behaviour, but the fact is now
+        # recorded so --strict-exceptions can refuse it rather than the risk
+        # staying invisible to the gate. See issue #196.
+        scope_verified = None
         scope_repo = (entry.get("scope") or {}).get("repository")
         if scope_repo:
             identities = set(project_identities or ())
             if identities and scope_repo not in identities:
+                scope_verified = True
                 state = "scope-mismatch"
                 warnings.append(
                     f"Exception {entry['exception_id']} scope repository "
                     f"{scope_repo!r} does not match the scanned project; "
                     f"it is not active here."
                 )
-            elif not identities:
+            elif identities:
+                scope_verified = True
+            else:
+                scope_verified = False
                 warnings.append(
                     f"Exception {entry['exception_id']} scope repository "
                     f"{scope_repo!r} is unverified (no project identity); "
-                    f"recorded, not enforced."
+                    f"recorded, not enforced - it would suppress here even if "
+                    f"it names another repository."
                 )
         evaluations.append({
             "exception_id": entry["exception_id"],
@@ -259,6 +299,10 @@ def evaluate_exceptions(entries, findings, escalations, policy_ids=(),
             "expires_at": entry.get("expires_at"),
             "compensating_controls": entry.get("compensating_controls") or [],
             "review_trigger": entry.get("review_trigger") or [],
+            "scope_verified": scope_verified,
+            "approval": entry.get("approval"),
+            "approval_state": approval_state(entry.get("approval"),
+                                             entry.get("risk_owner")),
             "warnings": warnings,
         })
     return evaluations

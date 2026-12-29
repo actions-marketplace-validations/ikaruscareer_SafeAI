@@ -2,11 +2,14 @@
 
 Welcome, and thank you for considering contributing to SafeAI!
 
-This document indexes **53 beginner-friendly issues** designed for first-time contributors (22 currently open). Each issue includes the files you'll need to modify, the tests you should write, and the acceptance criteria.
+This document indexes **beginner-friendly issues** designed for first-time
+contributors (12 currently open, 76 completed on GitHub). Each issue includes the files you'll need to modify, the tests you should write, and
+the acceptance criteria.
 
-> **For maintainers:** These issues are defined in `.github/good-first-issues/` as YAML templates. Run the [create-good-first-issues workflow](../../actions/workflows/create-good-first-issues.yml) to create them in the GitHub issue tracker with the `good first issue` label. Once created, this file serves as a curated index.
+> **For maintainers:** Issues are opened directly in the [GitHub issue tracker](https://github.com/IkarusAILabs/SafeAI/issues?q=is%3Aissue+label%3A%22good+first+issue%22) with the `good first issue` label. Once created, this document serves as a curated index.
 
-> **31 issues have already been completed** by community and internal contributors. See the [Completed Issues](#-completed-issues) section at the bottom.
+> **76 issues have already been completed** by community and internal
+contributors. See the [Completed Issues](#-completed-issues) section at the bottom.
 
 ---
 
@@ -32,6 +35,7 @@ This document indexes **53 beginner-friendly issues** designed for first-time co
 - **Difficulty:** Easy | **Effort:** 2–3 hours
 - **Suggested files:** `safeai/analyzers/capability/analyzer.py`, `safeai/analysis/capabilities.py`
 - **Description:** Add a regex pattern to detect Microsoft Teams SDK usage (`import teams`, `from teams import`, `TeamsClient`, etc.). Follow the same pattern as the existing Docker, Slack, and Jira detectors.
+- **Status:** ✅ Complete — `CAP_ms_teams` rule, detector and tests (@therealestbenji, PR #219)
 
 ### 4. Detect SharePoint access
 - **Difficulty:** Easy | **Effort:** 2 hours
@@ -161,7 +165,7 @@ This document indexes **53 beginner-friendly issues** designed for first-time co
 ### 30. Add Windsurf config-file adapter
 - **Difficulty:** Easy-Medium | **Effort:** 3–4 hours
 - **Suggested files:** `safeai/frameworks/windsurf/__init__.py` (new), `safeai/frameworks/windsurf/parser.py` (new), `safeai/frameworks/__init__.py` (register), `safeai/engine/orchestrator.py` (add `.windsurfrules` to `_is_scannable_file`), `tests/test_windsurf_framework.py` (new), `tests/fixtures/windsurf/representative/.windsurfrules` (new)
-- **Description:** Add a framework adapter for the Windsurf IDE config file (`.windsurfrules`). Follow the exact pattern of the `.cursorrules` adapter (PR [#113](https://github.com/ikaruscareer/SafeAI/pull/113)): filename-based detection, JSON/YAML/free-text structured-first parsing, capability keyword scanning (`shell`, `filesystem`, `external_apis`, `databases`), tool/model extraction, unrestricted grant detection, MCP reference detection. Register via `@register_parser`. Write tests covering JSON parsing, YAML parsing, free-text fallback, detection by filename, and integration with `run_scan()`. Maps to v2.0.0 config-file coverage in `ROADMAP.md`.
+- **Description:** Add a framework adapter for the Windsurf IDE config file (`.windsurfrules`). Follow the exact pattern of the `.cursorrules` adapter (PR [#113](https://github.com/IkarusAILabs/SafeAI/pull/113)): filename-based detection, JSON/YAML/free-text structured-first parsing, capability keyword scanning (`shell`, `filesystem`, `external_apis`, `databases`), tool/model extraction, unrestricted grant detection, MCP reference detection. Register via `@register_parser`. Write tests covering JSON parsing, YAML parsing, free-text fallback, detection by filename, and integration with `run_scan()`. Maps to v2.0.0 config-file coverage in `ROADMAP.md`.
 
 ---
 
@@ -183,6 +187,100 @@ This document indexes **53 beginner-friendly issues** designed for first-time co
 
 ---
 
+## Security Reviews & Tests
+
+Newest batch — issue-driven security review and test-hardening tasks for the v2.4.x authority/exception/release surfaces. Each lists exact files, threat cases, and acceptance criteria.
+
+### 54. Security review: exception scope-escape paths (#196)
+- **Difficulty:** Easy | **Effort:** 2 hours
+- **Labels:** good first issue, security
+- **Suggested files:** `safeai/kya/exceptions.py`, `tests/test_exceptions.py`
+- **Description:** Verify traversal-style `target_id` values (`../`, absolute paths, Windows `..\\`), legacy-key ambiguity, and cross-project exceptions can never resolve to `active`. Fail-closed: unknown scope = not applied.
+- **Status:** ✅ Complete — scope-escape boundaries pinned, unverified scope gated (@ARAVIND281, PR #220)
+
+### 55. Security review: authority gate fail-closed guarantees (#197)
+- **Difficulty:** Easy-Medium | **Effort:** 2–3 hours
+- **Labels:** good first issue, security
+- **Suggested files:** `safeai/analysis/capability_diff.py`, `safeai/cmd/postprocess.py`, `tests/test_authority_change.py`, `tests/test_unknown_authority.py`
+- **Description:** Lock non-zero exit for: confirmed authority change with `--fail-on-authority-change`, UNKNOWN authority under `block`, and mixed inferred/confirmed additions (`inferred_only` must not mask confirmed tools).
+- **Status:** ✅ Complete — per-side access-mode provenance and the diff-gate blind warning (@tyza66, PRs #257, #258, #260); the follow-up #333 made the diff-blind cases fail closed and `--unknown-authority block` require `--baseline` (@tyza66, PR #335). Removed-tool UNKNOWN handling was not part of this work
+
+### 56. Security test: HTML report injection fixtures (#198)
+- **Status:** ✅ Complete — test_html_escapes_user_data covers injection payloads (SafeAI)
+- **Difficulty:** Easy | **Effort:** 2 hours
+- **Labels:** good first issue, security, test-coverage
+- **Suggested files:** `safeai/report/html.py`, `safeai/report/html_kit.py`, `tests/test_html_report.py`
+- **Description:** Seed `<script>`, attribute-breakout, and table-breakout payloads through findings into rendered HTML; assert every call site escapes (`html_kit` promises call-site escaping — prove it).
+
+### 57. Security test: terminal escape-sequence sanitization (#199)
+- **Status:** ✅ Complete — `_sanitize()` at all terminal print sites + residual-ESC backstop, `tests/test_terminal_report.py` (@chenzeyan54-commits, PR #203)
+- **Difficulty:** Easy | **Effort:** 2 hours
+- **Labels:** good first issue, security, test-coverage
+- **Suggested files:** `safeai/report/terminal.py`, `tests/test_terminal_report.py` (new)
+- **Description:** ANSI/OSC sequences in file paths and finding messages print raw today. Add `_sanitize()` at print sites; payloads must not clear the screen or set terminal titles; clean input stays byte-identical.
+
+### 58. Security test: PR comment markdown injection (#200)
+- **Status:** ✅ Complete — `sanitize_pr_text()` over composed comment output + `tool_key` backtick neutralization (@HarshRajSinghania, PR #204)
+- **Difficulty:** Easy | **Effort:** 2 hours
+- **Labels:** good first issue, security, test-coverage
+- **Suggested files:** `safeai/report/pr_comment.py`, `tests/test_pr_comment.py`
+- **Description:** Composed comment bodies must not allow code-fence breakouts, markdown links from finding paths, or `@mention` spam originating from scanned content; 60-line cap must hold under injection attempts.
+### 59. Security review: release workflow supply-chain posture tests
+(#201)
+- **Status:** ✅ Complete — fail-fast posture tests, id-token scoping, promote-signed-artifact publish with PyPI sidecar staging (@thadidaniel-ctrl, PR #206)
+- **Difficulty:** Easy | **Effort:** 2 hours
+- **Labels:** good first issue, security, test-coverage
+- **Suggested files:** `.github/workflows/release.yml`, `tests/test_release_workflow.py`
+- **Description:** Extend the existing posture suite across all jobs: every `uses:` SHA-pinned, no `continue-on-error`/`|| true` on the signing path, no post-sign artifact re-fetch, `id-token: write` scoped to sign/publish only.
+
+---
+
+## Quality & Evidence Reporting
+
+October 2026 batch, drawn from the ROADMAP (Layers 2, 4 and 8) and from problems contributors hit while validating PRs. Each issue lists exact files and acceptance criteria.
+
+### 60. Fix the install and scan commands in the GitHub Actions example (#262)
+- **Status:** ✅ Complete — install and scan commands run verbatim (@yoreva-01, PR #270)
+- **Difficulty:** Easy | **Effort:** 30–60 minutes
+- **Labels:** good first issue, documentation
+- **Suggested files:** `docs/github-actions-example.md`
+- **Description:** The example installs the wrong PyPI package and passes `scan` flags that don't exist; make it run verbatim.
+
+### 61. Read and write text files as UTF-8 (#263)
+- **Status:** ✅ Complete — read and write text files as UTF-8 regardless of locale (@bfs2021, PR #269)
+- **Difficulty:** Easy | **Effort:** 1–2 hours
+- **Labels:** good first issue, bug
+- **Suggested files:** `safeai/engine/metadata.py`, `safeai/report/json_report.py`, `safeai/report/sarif.py`
+- **Description:** Under a non-UTF-8 locale (e.g. GBK) the scanner metadata silently reports `rule_count: 0`; pass `encoding="utf-8"` and add a regression test.
+
+### 62. Skip the wheel-build test cleanly when the setuptools backend is missing (#264)
+- **Status:** ✅ Complete — skip wheel build when setuptools backend is unavailable (@MarioZhang420, PR #272)
+- **Difficulty:** Easy | **Effort:** 30–60 minutes
+- **Labels:** good first issue, test-coverage
+- **Suggested files:** `tests/test_github_action.py`
+- **Description:** `test_wheel_contains_package_data` errors instead of skipping when `build` is installed without `setuptools`.
+
+### 63. Single source for manifest provenance and gateability enums (#265)
+- **Status:** ✅ Complete — single-source enums with schema parity tests (@chiragjangiir, PR #277)
+- **Difficulty:** Easy | **Effort:** 1 hour
+- **Labels:** good first issue, test-coverage
+- **Suggested files:** `safeai/kya/enrich.py`, `safeai/kya/contract.py`, `tests/test_manifest_contract.py`
+- **Description:** The enums are defined in both `contract.py` and `enrich.py`; import them from one place and test parity with the JSON Schema.
+
+### 64. Show v2.7 evidence metrics in the HTML report (#266)
+- **Status:** ✅ Complete — evidence metrics shown in the Security Brief (@LetMeSleep8h, PR #274)
+- **Difficulty:** Easy–Medium | **Effort:** 2–3 hours
+- **Labels:** good first issue, enhancement
+- **Suggested files:** `safeai/report/html.py`, `tests/test_html_report.py`
+- **Description:** Evidence metrics are in the JSON report, manifest and brief but not in `--html`; render them as an informational block.
+
+### 65. Refresh this index against the tracker (#267)
+- **Status:** ✅ Complete — index refreshed against tracker counts and links (@chiragjangiir, PR #276)
+- **Difficulty:** Easy | **Effort:** 1 hour
+- **Labels:** good first issue, documentation
+- **Suggested files:** `docs/contributing/GOOD_FIRST_ISSUES.md`
+- **Description:** Recount open/completed issues, drop references to templates and a workflow that don't exist, and fix tracker links.
+
 ## ✅ Completed Issues
 
 These issues have been implemented by community contributors and are now part of the main codebase.
@@ -199,6 +297,11 @@ These issues have been implemented by community contributors and are now part of
 | 8 | Add Dify detector | ikaruscareer |
 | — | Add `.cursorrules` config-file adapter | @i-safonoff (PR #113) |
 | #155 | Add OpenClaw and GitHub Copilot config-file adapters | @YaoSong808 (PR #159) |
+| #224 | Improve HTML presentation of Authority Evidence Benchmark results | @Golden007-prog (PR #239, #240) |
+| #484 | Add Python MCP server adapter | @Alexander683 (PR #497) |
+| #485 | Add Pydantic AI adapter | @Alexander683 (PR #498) |
+| #486 | Add smolagents adapter | @zok213 (PR #500) |
+| #504 | FastMCP clients no longer labelled as MCP servers | @Alexander683 (PR #506) |
 
 ### Capability Detection
 
@@ -213,6 +316,7 @@ These issues have been implemented by community contributors and are now part of
 | 18 | Detect Jira integration | @yugaaank (PR #2) |
 | 19 | Detect browser automation capability | @yugaaank (PR #2) |
 | — | Detect hidden instructions in MCP tool descriptions | @Solarthis (PR #107) |
+| #182 | Detect Microsoft Teams integration | @therealestbenji (PR #219) |
 
 ### Reports, Output & Scoring
 
@@ -249,6 +353,57 @@ These issues have been implemented by community contributors and are now part of
 |---|-------|-------------|
 | — | Interprocedural data-flow tracking (follow taint one call deep) | @ARAVIND281 (PR #110) |
 | — | Resolve Claude Code permission evaluation order | @ARAVIND281 (PR #111) |
+
+### Security Reviews & Tests
+
+| # | Issue | Contributor |
+|---|-------|-------------|
+| #196 | Exception scope-escape paths | @ARAVIND281 (PR #220) |
+| #198 | HTML report injection fixtures | SafeAI |
+| #199 | Terminal escape-sequence sanitization | @chenzeyan54-commits (PR #203) |
+| #200 | PR comment markdown injection sanitization | @HarshRajSinghania (PR #204) |
+| #201 | Release workflow supply-chain posture tests | @thadidaniel-ctrl (PR #206) |
+
+### Quality & Evidence Reporting
+
+| # | Issue | Contributor |
+|---|-------|-------------|
+| #263 | Read and write text files as UTF-8 | @bfs2021 (PR #269) |
+| #264 | Skip wheel build when setuptools backend is unavailable | @MarioZhang420 (PR #272) |
+| #262 | Working install and scan commands in the GitHub Actions example | @yoreva-01 (PR #270) |
+| #265 | Single source for manifest provenance and gateability enums | @chiragjangiir (PR #277) |
+| #266 | v2.7 evidence metrics in the HTML report | @LetMeSleep8h (PR #274) |
+| #267 | Good-first-issues index refreshed against the tracker | @chiragjangiir (PR #276) |
+| #286 | Telemetry state isolated for every test | @MarioZhang420 (PR #287) |
+| #197, #333 | Authority gates fail closed | @tyza66 (PRs #257, #258, #260, #335) |
+| #50 | Baseline gating test workflow | @vithursika (PR #431) |
+| #225 | Adversarial authority attribution fixtures | @zigma51 (PR #429) |
+| #380 | Insufficient-evidence policy outcome for fail-closed gates | @zigma51 (PR #419) |
+| #394 | Five undocumented rules added to the rules reference, with a parity test | @DAR3D3V1L (PR #405) |
+| #395 | Schema version in the JSON scan report | @DAR3D3V1L (PR #403) |
+| #430 | Capability domains no longer matched inside longer words | @shanatheundead1127-cloud (PR #437) |
+| #441 | `--version` shown in the command-line help | @qianeric-backup (PR #451) |
+| #442 | Lookalike-word tests for capability detection | @vaibhav-pyy (PR #467) |
+| #443 | Error when the `--rules` folder does not exist | @qianeric-backup (PR #452) |
+| #444 | Error when a report's output folder does not exist | @qwerty0024 (PR #470) |
+| #480 | Error when the `--suppressions` or `--exceptions` file does not exist | @Arxiel (PR #488) |
+| #481 | Error when `safeai benchmark` matches no cases | @Alexander683 (PR #489) |
+| #482 | Error when the output folder of the remaining export options does not exist | @Alexander683 (PR #490) |
+| #483 | Real severity of findings in GitHub code scanning | @imanhaikal (PR #499) |
+
+### Documentation & Community
+
+| # | Issue | Contributor |
+|---|-------|-------------|
+| #49 | SARIF results validated in GitHub code scanning | @npgamesbazar-sudo (PR #474) |
+| #381 | Claims ledger extended to more documents | @zigma51 (PR #413) |
+| #396 | FAQ for common questions and troubleshooting | @zigma51 (PR #407) |
+| #399 | Plain-language guide to the five policy decisions | @zigma51 (PR #408) |
+| #446 | Labels guide matched to the real labels | @npgamesbazar-sudo (PR #472) |
+| #447 | Glossary of SafeAI terms | @Arxiel (PR #454) |
+| #448 | Issue forms for bugs, false positives and feature requests | @npgamesbazar-sudo (PR #471) |
+| #476 | Wrong rule IDs, a dead link and a missing adapter step fixed in the docs | @drdixit (PR #494) |
+| #479 | Help text for every `safeai scan` option | @iamsiddharthm (PR #493) |
 
 ---
 
@@ -545,13 +700,13 @@ result = subprocess.run(["git", "status"], capture_output=True)  # Fixed command
 
 ---
 
-## Detailed Templates
+## Issue Tracker
 
-Each issue above has a corresponding YAML template in `.github/good-first-issues/` with the full description, acceptance criteria, and labels. Run the GitHub Actions workflow to create them all in the issue tracker at once.
+Each issue is tracked in the [GitHub issue tracker](https://github.com/IkarusAILabs/SafeAI/issues?q=is%3Aissue+label%3A%22good+first+issue%22) with full descriptions, acceptance criteria, and discussion.
 
 ## How to Claim an Issue
 
-1. Find an issue in the [GitHub issue tracker](https://github.com/ikaruscareer/SafeAI/issues) labeled `good first issue`
+1. Find an issue in the [GitHub issue tracker](https://github.com/IkarusAILabs/SafeAI/issues?q=is%3Aissue+label%3A%22good+first+issue%22) labeled `good first issue`
 2. Comment to let others know you're working on it
 3. Ask questions if anything is unclear
 4. Submit a draft PR early for feedback

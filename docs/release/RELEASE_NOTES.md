@@ -1,5 +1,794 @@
 # SafeAI — Release Notes
 
+> Releases v2.1–v2.6 are documented in `CHANGELOG.md` and on the
+> GitHub Releases page.
+
+## v2.21.0 (2026-12-28)
+
+**Secrets are masked in every report, and three more frameworks are
+recognised.** If you store or share SafeAI reports, read the next section
+first.
+
+### Act on this: secrets in stored reports
+
+SafeAI did not mask some hardcoded secrets, or masked only part of them.
+Their values could be read in the JSON, SARIF and HTML reports, the KYA
+manifest and the local registry. This affects 2.20.0 and earlier versions:
+
+- **keys and passwords passed to a call, such as
+  `ChatOpenAI(api_key="sk-...")`** (mainly in the JSON report)
+- secrets in agent configuration and commands: `--password abc`, `Bearer`
+  tokens, `DB_PASS` and similar variables, `auth=("user", "abc")`
+- JSON Web Tokens
+- temporary AWS keys (`ASIA...`)
+- private keys written on one line
+- connection strings without a user name (`redis://:password@host`) or with
+  `@` in the password
+- long base64 or hex values of a `...key`
+- passwords that are very short or contain spaces, commas, braces or
+  escaped quotes
+
+If scanned code or configuration held one of these, treat the secret as
+exposed to everyone who can open the report, including CI artifacts and
+GitHub code scanning. SafeAI did not always report a finding for it.
+
+1. Replace the secret.
+2. Upgrade.
+3. Delete the stored reports, and the local registry
+   (`~/.safeai/registry.db` by default). Upgrading does not change them.
+
+Fingerprints do not change, so baselines and suppressions still match. A
+baseline file is a stored report too: write a new one if it may contain a
+secret.
+
+### Upgrading: gates that can fail on unchanged code
+
+- **Projects using Python MCP servers, Pydantic AI or smolagents** get
+  findings for tools that were not recognised before. With an older
+  baseline, `--fail-on high --fail-on-new` can fail once, and
+  `--fail-on-escalation` and `--fail-on-authority-change` can report the
+  tools as new.
+- **`CAP_filesystem` is reported less often.** It was also used for any
+  capability without a rule of its own, such as calling a model. Those
+  findings disappear, or become `CAP_browser` or the new `CAP_other`
+  (medium). A suppression or policy for `CAP_filesystem` does not cover them.
+- **`TOOL_EXCESSIVE_PERMISSIONS` reads the decorator.** `@tool(scopes=["*"])`
+  is now reported. A function with "all" in its name no longer is.
+- **A missing `--suppressions` or `--exceptions` file is an error
+  (exit 2).** It used to be read as empty.
+- **A missing output folder for `--ocsf`, `--ssf-set`, `--digest-file` or
+  `--experimental-attestation` is an error (exit 2)** before the scan
+  starts.
+- **`safeai benchmark` exits 2** when `--case` or `--corpus` matches
+  nothing. It used to report success.
+- **`--strict-suppressions` exits 1** for a suppression whose finding is
+  gone, which can happen for a combined import such as
+  `import logging, subprocess`. Delete that entry.
+
+Review the first result, then write a new baseline.
+
+We compared 2.20.0 and 2.21.0 on 34 example and test projects that use none
+of the three frameworks. Gate results are the same on all of them. Findings
+are the same on 18; the other 16 lose false `CAP_filesystem` findings, and
+two of these get a `CAP_other` finding.
+
+### What's new
+
+- **Three framework adapters:** Python MCP servers (`mcp.server`,
+  `fastmcp`), Pydantic AI and smolagents. Shell, file and HTTP calls are
+  linked to the tool that makes them. SafeAI now has 23 adapters.
+- **Agent tools in JavaScript and TypeScript are listed, for review only.**
+  The report gives the name, file and line of each tool it finds, and the
+  shell, file, network or code-running call it can be followed to. They do
+  not affect findings, scores or gates.
+- **Real severities in GitHub code scanning.** Alerts show Critical, High,
+  Medium or Low instead of Warning.
+- **Help text for every `safeai scan` option.**
+
+### Fixed
+
+- Tools defined with `@mcp.tool`, `@agent.tool` or `@agent.tool_plain` are
+  checked for shell access, risky parameters and missing validation.
+- `SKILL_HARDCODED_SECRET` points at the line of the secret.
+- `import logging, subprocess` no longer counts as running a shell when
+  only `logging` is used.
+- An email address in `CLAUDE.md` is no longer listed as a tool.
+
+### Known limits
+
+- A secret is masked for its format or for the name next to it. One with
+  neither, such as `SESSION=abc` or `connect("abc")`, can still appear in a
+  report. Treat reports as confidential.
+- Keys with a known format, such as GitHub tokens, are detected only when
+  the variable has a telling name
+  ([#520](https://github.com/IkarusAILabs/SafeAI/issues/520)).
+- SafeAI's rules read Python source only.
+
+Thanks to Adir-html, Alexander683, Arxiel, drdixit, follow-prince, iamsiddharthm,
+imanhaikal and zok213, who contributed to this release.
+
+Full detail in [CHANGELOG.md](../../CHANGELOG.md).
+
+## v2.20.0 (2026-12-28)
+
+**Far fewer false findings, and scans that say what they did not read.**
+No new signal. Some gates can fail or pass differently on unchanged code,
+so read *Upgrading* first.
+
+### Upgrading: gates that can fail on unchanged code
+
+- **`--strict-analysis` exits 2** when source files in languages SafeAI
+  cannot read outnumber the Python files, as in a TypeScript project. Such
+  a scan used to read as complete. Scan the Python folder on its own, or
+  drop the flag.
+- **`MCP_AUTH_MISSING` is reported for each server.** When only some
+  servers in a file have `auth`, each of the others counts as new against
+  an older baseline.
+- **Some MCP tools gain a capability they should have had,** such as
+  `redis_set` (`databases`). `--fail-on-escalation` and
+  `--fail-on-authority-change` can report it once.
+- **Some real tools are found for the first time,** so `--fail-on-new` can
+  report their `GOV_*_MISSING` findings once.
+- **A missing `--rules` folder is an error (exit 2).** It used to fall back
+  to the built-in rules without saying so.
+- **A missing output folder is an error (exit 2) before the scan starts.**
+  A report path such as `--json out/report.json` without `out/` used to
+  end in a traceback after the scan (exit 1).
+- **`--strict-suppressions` exits 1** for a suppression whose finding is
+  gone. Delete that entry.
+
+Review the first result, then write a new baseline.
+
+### Upgrading: gates that can pass where they failed
+
+- **`PROMPT_INJECTION` is no longer always critical.** Critical is kept for
+  text that looks user-supplied inside system instructions. In other
+  prompts it is medium, and other values are low. A policy that blocks on
+  a critical finding blocks less often.
+- **Risk scores can rise** because false findings no longer count.
+
+### Fewer false findings
+
+The same code scanned with 2.19.0 and 2.20.0:
+
+| Project | All findings | Critical | Entries in the terminal |
+|---|---|---|---|
+| browser-use | 2,068 → 1,922 | 16 → 11 | 380 |
+| LangGraph | 6,437 → 4,142 | 96 → 7 | 924 |
+| OpenAI Agents SDK | 39,914 → 15,585 | 250 → 17 | 3,796 |
+| LibreChat | 3,319 → 787 | 12 → 11 | 290 |
+
+2.19.0 printed one entry per finding. LibreChat is mostly TypeScript, so
+its scan now says `incomplete`. On LangGraph `--fail-on-new` fails once,
+for tools that were not found before.
+
+- **`PROMPT_INJECTION`** needs the text to reach a model. Log lines,
+  exceptions and URLs no longer count.
+- **Tools** are recognised by their definition, not by the letters "tool"
+  in a name.
+- **MCP configuration** is recognised by its structure, not by a mention
+  of "mcp".
+- **`CAP_shell` and `CAP_code_exec`** ignore imports, type annotations,
+  constants and longer names such as `literal_eval(`.
+
+### What's new
+
+- **Grouped reports.** The terminal and HTML reports list repeated
+  findings once. `--all-findings` prints them all. JSON, SARIF, manifest
+  and gates are unchanged by this.
+- **A warning when a project can run commands but no tool was
+  recognised,** so an empty tool list is not read as "no tools".
+
+### Fixed
+
+- A `--json` report works as a baseline when a finding contains a secret.
+  `--fail-on-new` could fail on unchanged code.
+- MCP tool names no longer gain capabilities from unrelated words:
+  `get_report` is not `github`.
+
+### Known limits
+
+- SafeAI reads Python source. TypeScript and other languages are counted,
+  not analysed.
+- Prompt text that passes through another function or file before it
+  reaches a model is not reported.
+- A large repository still produces more findings than one person can
+  review.
+
+Full detail in [CHANGELOG.md](../../CHANGELOG.md).
+
+## v2.19.0 (2026-12-28)
+
+**Gates that say when they could not decide, and authority that no longer
+goes missing.** No new signal. Several fixes make SafeAI report what it
+used to drop, so read *Upgrading* first.
+
+### Act on this: MCP credentials in stored JSON reports
+
+`--json` reports from earlier versions contain MCP server `env`, header
+and argument values as written in the configuration. If you stored or
+uploaded such a report for a repository with literal MCP credentials,
+treat those credentials as exposed and rotate them. SARIF, the KYA
+manifest and the HTML report did not contain them. The values are now
+masked (#391).
+
+### Upgrading: gates that can fail on unchanged code
+
+- **Authority in helper functions is now reported**, as unattributed. An
+  older baseline lacks it, so `--fail-on-escalation` or `--fail-on-new`
+  can fail once. Review the result and write a new baseline.
+- **`--unknown-authority` now covers unattributed authority.** `block`
+  can fail, and `review` can ask for review, where they did not before.
+- **AutoGen tools** now show write access and HTTP calls, which a first
+  comparison can report as new or wider.
+- **`MCP_HARDCODED_SECRET` never fired before.** A repository with a
+  literal credential in an MCP configuration now gets this critical
+  finding.
+- **Manifest contract 1.4.0.** Older readers reject a manifest with the
+  new `insufficient-evidence` outcome. Only a refused scan writes it.
+
+### What's new
+
+- **`insufficient-evidence` policy outcome**: a gate that could not be
+  evaluated says so in every report. The exit code stays 2.
+- **`report_schema_version`** in JSON scan reports, starting at `1.0.0`.
+- Python 3.14 is tested and supported.
+
+### Fixed
+
+- The scorecard shows `fail` and names the gate when a gate failed or was
+  refused. It used to show `warn` or an ordinary status.
+- A GitHub Actions workflow no longer makes the whole scan incomplete, or
+  gets read as MCP configuration.
+- `MCP_TRANSPORT_INSECURE` no longer flags `wss`-only transports.
+- LangGraph no longer reports `ChatOpenAI` and similar names as
+  filesystem access.
+
+### Known limits
+
+- Helper functions are reported but not followed: SafeAI does not say
+  which tool holds that authority.
+- The first scan of a large repository still produces far more findings
+  than one person can review.
+
+Full detail in [CHANGELOG.md](../../CHANGELOG.md).
+
+## v2.18.0 (2026-12-07)
+
+**Agent-to-dependency attribution with OpenPulse (experimental, v0.1).**
+For a pull request, SafeAI can now state which agent held which
+dependency route (install through a package manager, or write access to a
+manifest or lockfile) and which manifests and lockfiles changed, as a
+`safeai.agent-dependency-routes` document. OpenPulse (v0.24.0 or later)
+reads it and answers with its evidence about the changed packages. SafeAI
+says only that an agent *could* and *did* change dependencies; judging
+the packages stays with OpenPulse.
+
+### What's new
+
+- **`safeai manifest agent-routes`** writes the document from a verified
+  manifest and the pull request's `git` diff. It works offline. Anything
+  it cannot state (a shell grant, a write grant that names no file, a
+  route guessed from a tool name) is listed as unknown, never turned
+  into a route.
+- **The Action's `agent-routes` input** does the same in CI and exposes
+  the file as `agent-routes-path`, for OpenPulse's `agent-routes` input.
+  **Check out the pull request's head commit** (`ref:
+  ${{ github.event.pull_request.head.sha }}`, `fetch-depth: 0`). With the
+  merge commit `actions/checkout` uses by default, OpenPulse would refuse
+  the document, so the Action stops with an error instead. A combined
+  workflow is in
+  [docs/exports/agent-dependency-routes.md](../exports/agent-dependency-routes.md).
+- The interface schemas are a pinned copy of OpenPulse's
+  (`schemas/agent-interface/v0.1/`).
+
+### Fixed
+
+- Reports stay valid JSON when scanned code holds a bytes literal, and
+  JSON and SARIF reports are written atomically (also on Windows, where
+  another process may hold the file).
+
+### Faster
+
+- Scans are 1.9 to 2.5 times faster on large repositories, with
+  byte-identical reports.
+
+### Not in this release
+
+- The interface's first end-to-end run was local. Running both Actions
+  together on a real pull request comes after this release, because the
+  Action installs SafeAI from PyPI.
+- No combined SafeAI and OpenPulse decision exists; that stays a research
+  item.
+
+Full detail in [CHANGELOG.md](../../CHANGELOG.md).
+
+## v2.17.0 (2026-11-29)
+
+**Credibility track.** This release adds no new signal. It makes the
+statements SafeAI already makes checkable, and makes the gates refuse
+where they used to pass without checking.
+
+### Upgrading: exit codes that change
+
+All three changes refuse where a run used to pass:
+
+- **Authority gates against a baseline with no diff to read exit 2.**
+  `--fail-on-authority-change`, `--fail-on-escalation`,
+  `--unknown-authority block` or a policy `authority.unknown: deny`
+  against a baseline with neither `tool_surface` nor
+  `normalized_capabilities` used to exit 0. Re-baseline, or pass
+  `--allow-diff-blind-baseline` to keep the old warning.
+- **`--unknown-authority block` needs `--baseline`.** Without one it is a
+  usage error. A policy file that sets `authority.unknown: deny` with no
+  baseline only warns.
+- **Gate inputs that could never work refuse.** A `--policy` file that
+  does not exist, and a `--fail-on-rule` pattern that matches only
+  escalation rules, exit 2.
+
+### What's new
+
+- **Analysis completeness.** Every report says whether each collected
+  file was read and analysed (`analysis_completeness`). A partial scan
+  prints a warning; `--strict-analysis` makes it exit 2.
+- **Tool functions hold their own authority.** In CrewAI, LangChain,
+  LangGraph, OpenAI Agents, Google ADK, LlamaIndex, Haystack, Semantic
+  Kernel, Microsoft Agent Framework and AutoGen files, the shell, file and
+  HTTP calls in a registered tool's body are attributed to that tool,
+  with their line and access mode.
+- **Verifiable provenance.** The release ships the Sigstore bundle of its
+  build-provenance attestation, `safeai-2.17.0-provenance.sigstore.json`,
+  in place of an unsigned statement. See
+  [docs/reference/VERIFICATION.md](../reference/VERIFICATION.md).
+
+### Fixed
+
+- A parser failure no longer aborts the scan; it is a diagnostic.
+- A project with only infrastructure-as-code files (Terraform, Kubernetes
+  RBAC, CloudFormation, Serverless, Helm) is counted as analysed.
+- Bedrock Agent, Azure AI Foundry and n8n are no longer reported for
+  files that only mention them.
+- AutoGen agents are inventoried and named by their own names.
+- `safeai scan` on a path that does not exist exits 2.
+
+### Benchmark
+
+The authority benchmark holds 58/58. Its digests changed: tool-body
+attribution closed a blind spot that 13 expected answers had recorded,
+and the project owner reviewed and revised those 13 answers (see
+`docs/benchmarks/authority/REVIEW_TOOL_BODIES.md`).
+
+### Research (study tooling, outside the scanner)
+
+Protocols and tooling for the credibility track: external corpus review
+(C-1), a real-world change study (C-2, targets confirmed, run under way),
+incident replay (C-3), an authority-surface census (C-5) and a claims
+ledger in CI (C-8). No study result is published in this release.
+
+Full detail in [CHANGELOG.md](../../CHANGELOG.md).
+
+## v2.16.0 (2026-11-06)
+
+**Change Coverage, Identity & Governance Evidence, IaC Collectors.** One
+release for plans v2.14 to v2.16; there is no v2.14.0 or v2.15.0. Every
+new signal is review-only (Lane B): it is reported for review and never
+fails a gate until its precision is published.
+
+### What's New
+
+- **More in the OCSF export.** Delegation and workload-identity changes
+  are IAM Analysis Findings (`severity_id` 0: SafeAI gives them no
+  severity). The manifest now keeps those change blocks.
+- **LangGraph and AutoGen delegation.** Supervisors (nested ones too),
+  swarm handoff tools, AutoGen handoffs and teams, and 0.2 group chats
+  join the delegation graph; the delegation change types and Separation
+  of Duties apply to them.
+- **Separation of Duties for Kubernetes, and your own pairs.**
+  ServiceAccounts that can create and approve certificate requests,
+  `escalate` / `bind` Roles, `impersonate`, or act and delete Events are
+  reported. Declare organisation pairs in `.safeai/config.yml`:
+
+  ```yaml
+  separation_of_duties:
+    pairs:
+      - id: ORG-DEPLOY-APPROVE
+        title: deploy a release and approve it
+        first: ["deploy_*"]
+        second: ["approve_release"]
+  ```
+- **Agent identity through its workload.** Annotate the pod template with
+  `ai.safeai.dev/agent: <name or agent_id>`, or let the container
+  entrypoint name the agent's file, and the SPIFFE ID the workload is
+  issued is attributed to that agent.
+- **Governance metadata in the attestation.** `agent_governance` in
+  `.safeai/config.yml` (owner, lifecycle, purpose, CIMD `client_id`) is
+  restated in the attestation, with the client metadata document when
+  the repository holds it (never fetched).
+- **Baseline approval.** `safeai manifest approve baseline.json --by
+  security-lead@example.org --owner dev@example.org` records who approved
+  the baseline; `--require-approval` now also fails on an unapproved,
+  self-approved or changed baseline.
+- **Capability-level delegation.** A delegate's tool no longer counts as
+  exceeding its delegator when everything detected inside it is
+  something the delegator can already do.
+- **CloudFormation, Serverless Framework and Helm.** IAM roles and
+  policies from CloudFormation templates and `serverless.yml`, and RBAC
+  from Helm chart templates, read without evaluating intrinsics,
+  variables or template actions.
+
+### Upgrade notes
+
+- No breaking changes. Manifest contract **1.3.0** (schema
+  `v1.3.0.json`); readers of 1.0 to 1.1 are unaffected, and no value
+  domain changed. Fingerprints, agent IDs and tool keys are unchanged.
+- The attestation predicate type is now `agent-authority-v0.2-experimental`;
+  `manifest verify --attestation` still accepts v0.1 Statements.
+- `--require-approval` with `--baseline` now needs an approved baseline:
+  run `safeai manifest approve` once per baseline, or expect the scan to
+  fail.
+- A CloudFormation YAML file with `!Ref` tags was listed as unparsed IaC;
+  it is now read, so IaC counts and correlation verdicts can change for
+  repositories that hold such templates.
+- The 58-case authority benchmark holds with unchanged digests
+  (`ee76875d…`, `de9cb451…`); the 44 pending cases hold.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#2160---2026-11-06)
+- [Implementation plan v2.14–v2.16](../releases/IMPLEMENTATION_PLAN_V2_14_TO_V2_16.md)
+- [Attestation predicate v0.2 (experimental)](../attestation/agent-authority-v0.2-experimental.md)
+- [OCSF mapping](../exports/OCSF.md)
+
+---
+
+## v2.13.0 (2026-11-03)
+
+**Interoperability Exports.** A scan's findings and authority changes
+can now go to a SIEM or a Shared Signals receiver as standard formats,
+OCSF events and SSF Security Event Token payloads. SafeAI only writes
+the files: nothing is signed or sent, and `--pr-comment-post` is still
+the one network path.
+
+### What's New
+
+- **OCSF 1.9.0 export.** `safeai scan . --ocsf events.jsonl` writes one
+  Application Security Posture Finding (2007) per finding and one IAM
+  Analysis Finding (2008) per tool authority change other than
+  `NO_CHANGE`, as JSON Lines. SafeAI-specific fields are under
+  `unmapped.safeai`. CI validates every event of a real scan against
+  the published OCSF class schemas, vendored in `schemas/ocsf/1.9.0/`.
+- **SSF SET payloads.** `safeai scan . --baseline B --ssf-set sets.jsonl`
+  writes one unsigned RFC 8417 claims set per `MATERIAL_CHANGE` or
+  `HIGH_RISK_CHANGE` tool change, in the OpenID SSF 1.0 envelope, with
+  the manifest integrity digest as evidence. Set `iss` and `aud` with
+  `--ssf-issuer` and `--ssf-audience`. The event type is SafeAI's own
+  and experimental, because no CAEP 1.0 event type describes a static
+  authority change.
+- **Exports from a stored manifest.**
+  `safeai manifest export M --format ocsf|ssf-set -o PATH` checks the
+  manifest's integrity digest first; the same manifest always gives the
+  same bytes.
+- **Reference integration** (Apache-2.0) in
+  `examples/integrations/ocsf-ssf-consumer/`: a receiver that validates
+  both exports, rejects SETs bound to another manifest and prints a
+  review queue. `reproduce.py` rebuilds the committed result, and CI
+  checks it.
+
+### Fixed
+
+- Manifests no longer contain the scanning machine's paths:
+  tool-surface evidence for MCP and Claude Code configuration files was
+  absolute. The JSON report's tool-implementation map and module paths
+  are now repository-relative too.
+- With a manifest as the baseline, the component diff no longer reports
+  every component as both added and removed.
+
+### Upgrade notes
+
+- No breaking changes. The manifest contract stays at **1.1.0**.
+  Fingerprints, agent IDs and tool keys are unchanged, so baselines,
+  suppressions and registry history keep matching.
+- A manifest written by v2.12.0 or earlier still works as a baseline:
+  its absolute evidence paths do not show up as authority or component
+  changes.
+- The 58-case authority benchmark holds with unchanged digests
+  (`ee76875d…`, `de9cb451…`); the 33 pending cases hold.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#2130---2026-11-03)
+- [Exports overview](../exports/README.md)
+- [OCSF mapping](../exports/OCSF.md)
+- [SSF event type v0.1 (experimental)](../exports/ssf-agent-authority-change-v0.1-experimental.md)
+
+---
+
+## v2.12.0 (2026-11-03)
+
+**Attestation & Accountability.** A scan can now hand its authority
+evidence to another system as an in-toto Statement, name each agent's
+SPIFFE or WIMSE identity with where that name came from, and record who
+approved each exception. There is no v2.11.0: its items shipped in
+v2.10.0.
+
+### What's New
+
+- **Experimental Agent Authority Attestation.**
+  `safeai scan . --manifest M --experimental-attestation A` writes an
+  unsigned in-toto Statement v1 about the manifest file. Its predicate
+  keeps `machine_derived`, `declared` and `unknown` fields apart, per
+  agent and for the repository; every unknown field says why.
+  `safeai manifest verify M --attestation A` checks that neither file
+  was edited apart from the other. Experimental: no schema-stability
+  promise.
+- **Agent identity field** `agents[].workload_identity`. Declare
+  identities in `.safeai/config.yml`:
+
+  ```yaml
+  agent_identities:
+    - agent: billing-agent
+      id: spiffe://example.org/ns/billing/sa/agent
+  ```
+
+  A declared ID that the repository's own `ClusterSPIFFEID` also issues
+  is `corroborated`. Nothing is attributed to an agent that declared
+  nothing, and `runtime_verified` is always `false`.
+- **Approval metadata** on exceptions and suppressions:
+
+  ```yaml
+  approval:
+    approved_by: security-lead@example.com
+    approved_at: 2026-11-02
+    escalation_owner: platform-team
+  ```
+
+  Reported as `approval_state` (`approved`, `self-approved`,
+  `unrecorded`). `--require-approval` fails the scan when an active
+  exception or applied suppression has no approval from someone other
+  than its owner.
+
+### Fixed
+
+- Paths of dot-files and dot-directories keep their leading dot in
+  findings, the manifest and SARIF (`.claude/settings.json`, not
+  `claude/settings.json`). Fingerprints and agent IDs are unchanged, and
+  suppression and policy globs match either form.
+
+### Upgrade notes
+
+- No breaking changes. Manifest Contract moves to **1.1.0** (new
+  optional section and fields; schema `v1.1.0.json`). Readers of 1.0.0
+  are unaffected, and `v1.0.0.json` is unchanged.
+- Existing baselines, suppressions and registry history keep matching:
+  fingerprints and agent IDs did not change.
+- `--require-approval` is off by default. Turning it on in CI fails
+  every active exception that has no `approval` block yet.
+- The 58-case authority benchmark holds with unchanged digests
+  (`ee76875d…`, `de9cb451…`); the 33 pending cases hold.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#2120---2026-11-03)
+- [Attestation predicate v0.1 (experimental)](../attestation/agent-authority-v0.1-experimental.md)
+- [Manifest compatibility](../manifest/COMPATIBILITY.md)
+
+---
+
+## v2.10.0 (2026-11-01)
+
+**Workload Identity, Delegation & Separation of Duties.** SafeAI now
+answers three new questions from repository evidence: *which SPIFFE
+identity is each workload issued*, *which agent can hand work to which*,
+and *can one holder both perform and approve the same thing*. Every new
+signal is Lane B: reported for review, never failing a gate.
+
+### What's New
+
+- **Static SPIFFE workload identity.** `ClusterSPIFFEID`,
+  `ClusterFederatedTrustDomain`, the SPIRE controller manager config and
+  `Namespace` labels give each workload its SPIFFE ID
+  (workload → ServiceAccount → SPIFFE ID). Undecidable selectors leave
+  the identity `unknown`, with the reason. Istio `AuthorizationPolicy`
+  principals become declared callers. See
+  `iac_correlations.workload_identity`.
+- **`IAC_STATIC_CREDENTIAL_WITH_WORKLOAD_IDENTITY`** (low): a workload
+  with a SPIFFE ID is also handed a static credential. Names only.
+- **Delegation graph**: Claude Code session → subagents, OpenAI Agents
+  SDK handoffs, CrewAI delegation (`report.delegation_graph`).
+- **Change types against a baseline**, in the PR comment:
+  - identity: `IDENTITY_ADDED`, `IDENTITY_REMOVED`,
+    `IDENTITY_BROADENED`, `CALLER_ADDED`, `FEDERATION_ADDED`,
+    `STATIC_CREDENTIAL_ADDED`;
+  - delegation: `DELEGATE_ADDED`, `DELEGATION_BREADTH_INCREASED`,
+    `DELEGATION_DEPTH_INCREASED`, `DELEGATE_EXCEEDS_DELEGATOR`,
+    `SUBAGENT_TOOLS_WIDENED`.
+- **`SOD_CONFLICTING_AUTHORITY`** (low): one holder can create and
+  approve the same transaction, change and merge code, act and erase the
+  audit trail, or rewrite its own permission settings.
+- **Evidence metric** `unknown_workload_identity_rate`.
+
+### Lane B: reported, not gating
+
+None of the new change types is read by `--fail-on-authority-change` or
+`--fail-on-escalation`, and both new rules are low severity, below the
+lowest `--fail-on` threshold. Their precision is **not yet published**:
+the twenty-four benchmark cases behind them hold, but await human review
+(#300).
+
+### Upgrade notes
+
+- No breaking changes. A baseline taken with v2.9 or earlier carries no
+  workload-identity block or delegation graph: the new change types then
+  report `baseline_available: false` instead of reporting everything as
+  added. Re-baseline with v2.10 to start comparing.
+- New report fields: `iac_correlations.workload_identity`,
+  `delegation_graph`, `separation_of_duties`, and
+  `capability_diff.workload_identity_changes` / `delegation_changes`.
+  Manifest Contract stays `1.0.0`; the new manifest fields are optional.
+- The 58-case authority benchmark holds with unchanged digests
+  (`ee76875d…`, `de9cb451…`).
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#2100---2026-11-01)
+- [Rule reference: SOD_CONFLICTING_AUTHORITY](../reference/RULES_REFERENCE.md#sod_conflicting_authority)
+- [Rule reference: IAC_STATIC_CREDENTIAL_WITH_WORKLOAD_IDENTITY](../reference/RULES_REFERENCE.md#iac_static_credential_with_workload_identity)
+- [Pending benchmark cases](../../tests/benchmarks/authority-pending/README.md)
+
+---
+
+## v2.9.0 (2026-11-01)
+
+**Package-Manager Authority.** SafeAI now reports whether an agent can
+change the project's dependencies — install, upgrade, remove or publish —
+and which registry credentials it holds for that. It reports *that* the
+agent can, never whether a chosen package is safe.
+
+### What's New
+
+- **`CAP_package_manager`** (medium, LLM03) from three sources:
+  - Claude Code `Bash(...)` allow grants (settings, slash-command
+    `allowed-tools`, subagent tools): `Bash(npm install:*)` is `write`,
+    `Bash(npm publish)` is `execute`;
+  - literal commands in LangGraph, CrewAI and AutoGen tool code
+    (`subprocess.run(["npm", "install", pkg])`), as detected evidence;
+  - MCP tools named for a package operation (`npm_install`,
+    `publish_package`), as *inferred* evidence, with no finding.
+- **`dependency` authority dimension** per tool: `npm:install`,
+  `npm:publish`, `manifest:package.json`, … `Edit(package.json)` and
+  similar grants show up here as manifest writes.
+- **`credential` dimension**, populated for the first time: registry
+  credential *names* set in the same Claude Code settings file's `env`
+  block (`NPM_TOKEN`, `TWINE_PASSWORD`, …). Values are never read into
+  any output.
+- Nothing is guessed: a bare `Bash`, `Write(*)`, `npm run build`, or a
+  command chosen at run time adds no dependency authority.
+
+### Lane B: reported, not gating
+
+`CAP_package_manager` findings are review-only, and a tool change made
+only of package-manager (or inferred) evidence never fails
+`--fail-on-authority-change` or `--fail-on-escalation`. Escalations are
+still reported; `--fail-on-escalation` acts on the new
+`highest_gating_escalation`. Its precision is **not yet published**: the
+nine benchmark cases await human review (#296).
+
+### Upgrade notes
+
+- No breaking changes. Upgrading fails neither diff gate against a
+  baseline taken with v2.8, even though `package_manager` is new on
+  existing tools; a genuine Lane-A change still fails them.
+- New report fields: `targets` and `credentials` on tool-surface
+  capabilities, `dependency` (and `credential.values`) in each diff
+  tool's `authority` block, `review_only` per diff tool, and
+  `highest_gating_escalation` on the diff. `evidence_metrics` counts one
+  more authority dimension.
+- Manifest Contract stays `1.0.0`. The 58-case authority benchmark holds
+  with unchanged digests.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#290---2026-11-01)
+- [Rule reference: CAP_package_manager](../reference/RULES_REFERENCE.md#cap_package_manager)
+- [Pending benchmark cases](../../tests/benchmarks/authority-pending/README.md)
+
+---
+
+## v2.8.0 (2026-11-01)
+
+**Evidence Hygiene & Mapping.** Findings now name the control-framework
+entries they map to, every statement a scan emits is audited for
+provenance, and the roadmap's authority dimensions match the code.
+
+### What's New
+
+- **Control mappings in JSON and SARIF.** Each JSON finding carries
+  `control_mappings`, each SARIF result `properties.controls`
+  (`framework:control_id`), and each SARIF rule tags its control IDs, so
+  code-scanning views can filter by them. Taxonomy only, never a
+  compliance, coverage or conformance claim.
+- **Blueprint reference-architecture mapping.** A `blueprint` framework
+  with the six components of the publicly available Blueprint Alliance
+  architecture that static authority evidence speaks to, mapped from
+  MCP, skill, IaC, approval and authority-change rules. Ikarus AI Labs is
+  not an Alliance member; nothing here implies membership or
+  endorsement.
+- **Provenance audit.** A test scans all 58 authority corpus cases and
+  requires an enum-valid provenance class, gateability and evidence
+  reference on every finding, capability and authority statement.
+- **Per-side provenance on access-mode transitions** (`before_inferred`,
+  `after_inferred`) and **evidence metrics in the HTML Security Brief**,
+  both merged after v2.7.0.
+
+### Fixed
+
+- Text files are read and written as UTF-8 regardless of the locale; on
+  some non-UTF-8 Windows locales scanner metadata reported 0 rules.
+- The diff-gate blind warning names `--unknown-authority block` and a
+  policy-file `authority.unknown: deny`.
+
+### Upgrade notes
+
+- No breaking changes, no detection changes and no gate or exit-code
+  changes. Baselines and suppressions from v2.7 keep matching.
+- JSON and SARIF gain fields; consumers that reject unknown keys need to
+  allow `control_mappings` (JSON) and `properties.controls` /
+  `properties.tags` (SARIF).
+- The KYA manifest, its schema, contract version (`1.0.0`) and digest are
+  unchanged: mappings go to JSON and SARIF only.
+- The authority benchmark holds 58/58 with unchanged digests.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#280---2026-11-01)
+- [Implementation plan v2.8 → v2.13](../releases/IMPLEMENTATION_PLAN_V2_8_TO_V2_13.md)
+- [SARIF review guidance: control references](../sarif-review-guidance.md#control-references)
+
+---
+
+## v2.7.0 (2026-10-22)
+
+**Evidence Metrology.** Every scan now says how much of its authority
+picture is backed by evidence, and a critical detection gap is closed.
+
+### What's New
+
+- **Authority evidence metrics.** These are new in the JSON report and
+  the manifest (`summary.evidence_metrics`), with a short summary in the
+  security brief. They give the evidence-backed, inferred and
+  unattributed authority rates, evidence completeness, findings per
+  provenance class, and, with a baseline, the unknown
+  authority-dimension rate. Empty denominators read
+  `insufficient_evidence`, never 0 or 1. The metrics are informational
+  and never gate.
+- **Benchmark gate in CI.** The full 58-case authority corpus now runs
+  on every PR (Python 3.11–3.13) and fails when any case stops holding.
+
+### Fixed
+
+- **`CAP_subprocess_shell` on wrapped calls.** `shell=True` on a later
+  line than `subprocess.run(`, which is how black/ruff wrap long calls,
+  was a silent false negative for this critical rule. An AST pass now
+  catches it. Single-line findings keep their line, evidence and
+  fingerprint, so existing baselines and suppressions still match.
+
+### Upgrade notes
+
+- No breaking changes. Expect new `CAP_subprocess_shell` findings
+  (critical) on code that wraps subprocess calls over several lines.
+  Review them before gating with `--fail-on critical` on a baseline
+  taken with v2.6.
+- Manifest Contract stays `1.0.0`; `summary.evidence_metrics` is an
+  optional field that 1.x readers ignore.
+
+### Links
+
+- [Changelog](../../CHANGELOG.md#270---2026-10-22)
+- [Implementation plan v2.7 → v2.11](../releases/IMPLEMENTATION_PLAN_V2_7_TO_V2_11.md)
+- [Authority benchmark validation report](../benchmarks/authority/VALIDATION_REPORT.md)
+
+---
+
 ## v2.0.1 (2026-09-03)
 
 **Release hardening.** Consolidated release pipeline with mandatory
@@ -33,7 +822,7 @@ All v2.0.0 schema stability commitments remain in effect. See
 ### Links
 
 - [Source Code](https://github.com/ikaruscareer/SafeAI/tree/v2.0.1)
-- [Verification](./VERIFICATION.md)
+- [Verification](../reference/VERIFICATION.md)
 - [Issue Tracker](https://github.com/ikaruscareer/SafeAI/issues)
 
 ---
@@ -178,7 +967,7 @@ Thank you to the following community members for their contributions:
 - **[@asarakhatun17-lgtm](https://github.com/asarakhatun17-lgtm)** —
   fixed supported frameworks consistency (PR
   [#91](https://github.com/ikaruscareer/SafeAI/pull/91)).
-- **[@mah](https://github.com/mahirhir)** — documented Claude Code deep
+- **[@mahirhir](https://github.com/mahirhir)** — documented Claude Code deep
   analysis fixtures and detection approach (PR
   [#92](https://github.com/ikaruscareer/SafeAI/pull/92)).
 

@@ -1,0 +1,656 @@
+# C-8 claims ledger (docs/research/CREDIBILITY_TRACK.md).
+#
+# Every public claim SafeAI makes, with what backs it. `python
+# scripts/claims_check.py` checks this file: each repository claim's
+# `quote` must still appear in its `source`, every `count` claim is
+# recomputed from the code, and every `test` backing must exist. A claim
+# whose source wording changes, or whose number drifts from the code,
+# fails CI until the ledger and the wording agree.
+#
+# Fields: id; source (repository path, or https URL for claims outside
+# the repository, with `retrieved`); quote (verbatim, short); kind
+# (count | property | quality | positioning | limitation); status:
+#   counted       a number recomputed from the code by `count`
+#   tested        a property a named test checks (`backing.tests`)
+#   unmeasured    a quality claim no measurement backs yet (`study` names the one that will)
+#   overclaim     no planned measurement can back it; reword or remove
+#   stale         factually out of date
+#   positioning   a comparison or framing, which needs C-4 to back it; or a stated
+#                 target that claims no measured result (say so in `note`)
+#   limitation    states what SafeAI does not do (kept so it is not dropped)
+# action: what should change, when something should.
+# replaced: earlier wording of the same claim (quote, until, why), kept so
+#   withdrawals and corrections stay on record.
+#
+# Rule 6: wording is strengthened only after a published measurement.
+# Corrections of wrong numbers and withdrawals of overclaims are not
+# strengthening and can happen at any time.
+
+version: 1
+inventoried: '2026-11-08'
+claims:
+
+# --- README.md ---------------------------------------------------------------
+
+- id: readme-tagline
+  source: README.md
+  quote: Know what your AI agent can do before you deploy it.
+  kind: quality
+  status: unmeasured
+  study: C-2 (miss rate in silent commits), C-3 (recall on incidents)
+  action: Keep; replace "know" with the measured recall once C-2 / C-3 publish.
+
+- id: readme-offline
+  source: README.md
+  quote: it never executes agents or calls LLMs
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_scan_offline_runtime.py
+    - tests/test_benchmarks.py::test_runner_never_uses_network_or_execution
+  note: A scan opens no socket and launches no process; the CLI runs four fixed,
+    read-only local `git` commands for commit metadata, pinned by the test.
+
+- id: readme-deterministic-decisions
+  source: README.md
+  quote: Deterministic CI/CD decisions
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_architectural_invariants.py::test_4_deterministic_output
+    - tests/test_capability_diff_v2.py::test_diff_is_deterministic_across_runs
+    measurements:
+    - docs/benchmarks/authority/VALIDATION_REPORT.md (determinism 58/58)
+
+- id: readme-not-certification
+  source: README.md
+  quote: SafeAI is not a runtime guardrail and does not certify an agent as safe.
+  kind: limitation
+  status: limitation
+
+- id: readme-fills-gap
+  source: README.md
+  quote: SafeAI is built for this gap
+  kind: positioning
+  status: positioning
+  study: C-4 (comparative measurement)
+  action: Keep this wording until C-4 publishes.
+  replaced:
+  - quote: SafeAI fills this gap
+    until: '2026-12-19'
+    why: positioning claim with no comparative measurement yet; softened as this entry's action asked
+
+- id: readme-frameworks-count
+  source: README.md
+  quote: Detects and parses 23 AI agent frameworks
+  kind: count
+  count: frameworks
+  claimed: 23
+  status: counted
+  note: Read 19 until 2026-11-08 (parsers registered then, 20); 21 with the MCP Server (Python) adapter (#484); 22 with the Pydantic AI adapter (#485); 23 with the smolagents adapter (#486).
+
+- id: readme-parsers-count
+  source: README.md
+  quote: Framework Detection — 23 parsers
+  kind: count
+  count: frameworks
+  claimed: 23
+  status: counted
+  note: Read 16 until 2026-11-08; 21 with the MCP Server (Python) adapter (#484); 22 with the Pydantic AI adapter (#485); 23 with the smolagents adapter (#486).
+
+- id: readme-capability-categories
+  source: README.md
+  quote: Maps 20 capability categories
+  kind: count
+  count: capability_categories
+  claimed: 20
+  status: counted
+  note: Read 19 until 2026-11-08.
+
+- id: readme-escalation-rules
+  source: README.md
+  quote: 14 rules, including gating-aware subsumption
+  kind: count
+  count: escalation_rules
+  claimed: 14
+  status: counted
+
+- id: readme-governance-rules
+  source: README.md
+  quote: (10 `GOV_*` rules)
+  kind: count
+  count: governance_rules
+  claimed: 10
+  status: counted
+  note: Read 8 until 2026-11-08 (max-iterations and recursion-guard rules were not counted).
+
+- id: readme-risk-categories
+  source: README.md
+  quote: Categorizes findings into 7 risk categories
+  kind: count
+  count: risk_categories
+  claimed: 7
+  status: counted
+
+- id: readme-escalation-quality
+  source: README.md
+  quote: Per-tool authority diffs between scans
+  kind: quality
+  status: unmeasured
+  study: C-2 (precision and miss rate per change type)
+  note: Change detection is 1.0 P/R/F1 on 5 fixtures and escalation on 4
+    (VALIDATION_REPORT.md); nothing on real commits yet.
+
+- id: readme-secrets-redacted
+  source: README.md
+  quote: Flags hardcoded secrets, tokens, and API keys (redacted in all outputs)
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_fingerprints.py::test_normalize_findings_redacts_evidence
+    - tests/test_kya_integration.py::test_secret_redaction_end_to_end
+    - tests/test_mcp_secret_rule.py::test_full_scan_report_never_contains_the_value
+  note: >-
+    Redaction is tested; how many secrets are found (recall) is not measured.
+    Until issue 391 the claim did not hold for the `--json` report, whose MCP
+    assets carried server env, header and argument values verbatim, and
+    MCP_HARDCODED_SECRET could not fire; both are fixed there, with an
+    end-to-end test over every output file.
+
+- id: readme-unknown-never-pass
+  source: README.md
+  quote: and SafeAI never converts it into a pass.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_architectural_invariants.py::test_2_unknown_never_fails_authority_gate
+    - tests/test_architectural_invariants.py::test_12_static_evidence_never_claims_runtime_proof
+
+- id: readme-prompt-risk
+  source: README.md
+  quote: Pattern checks for injection, delimiter issues, system leak and role override
+  kind: quality
+  status: unmeasured
+  study: none planned; C-3 covers prompt-injection advisories (CWE-1427) only
+  note: The README now says these are pattern checks and that how many real issues they catch is not measured.
+  replaced:
+  - quote: Detects injection patterns, delimiter issues, system leak, role override
+    until: '2026-12-19'
+    why: read as a detection claim with no measurement; reworded as this entry's action asked
+
+- id: readme-release-badge
+  source: README.md
+  quote: latest-v2.21.0
+  kind: count
+  count: release
+  claimed: 2.21.0
+  status: counted
+  note: Badge link also points to IkarusAILabs/SafeAI (updated in #389).
+
+# --- Package and repository metadata ------------------------------------------
+
+- id: pyproject-description
+  source: pyproject.toml
+  quote: The lightweight, open-source Static AI Capability & Risk Analyzer for CI/CD pipelines.
+  kind: positioning
+  status: positioning
+
+- id: pyproject-development-status
+  source: pyproject.toml
+  quote: 'Development Status :: 4 - Beta'
+  kind: limitation
+  status: limitation
+  note: Aligned with README and FRAMEWORK_SUPPORT early-preview status; no framework is rated Supported yet.
+  replaced:
+  - quote: 'Development Status :: 5 - Production/Stable'
+    until: '2026-12-21'
+    why: overclaim; README, FRAMEWORK_SUPPORT.md, and website describe SafeAI as early preview and VALIDATION_REPORT.md rates it NOT LANE-A READY
+
+- id: pyproject-requires-python
+  source: pyproject.toml
+  quote: requires-python = ">=3.11"
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_github_action.py::test_pyproject_requires_python_3_11
+
+- id: pyproject-classifiers-python
+  source: pyproject.toml
+  quote: 'Programming Language :: Python :: 3.11'
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_github_action.py::test_pyproject_python_classifiers_match_ci
+  note: Python 3.11, 3.12, 3.13, and 3.14 are listed in classifiers and matched against the CI matrix.
+
+- id: pyproject-topic-security
+  source: pyproject.toml
+  quote: 'Topic :: Security'
+  kind: positioning
+  status: positioning
+
+# --- action.yml (GitHub Actions Marketplace text) -----------------------------
+
+- id: action-description
+  source: action.yml
+  quote: Scan AI-agent code for capabilities, risks, and policy violations.
+  kind: quality
+  status: unmeasured
+  study: C-2 (miss rate in silent commits), C-3 (recall on incidents)
+  note: GitHub Actions Marketplace displays this description alongside README.md.
+
+- id: action-sarif-output
+  source: action.yml
+  quote: SARIF 2.1.0 output file path, relative to the repository root.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_github_action.py::test_clean_fixture_success
+    - tests/test_github_action.py::test_risky_fixture_failure_and_sarif_preserved
+
+- id: action-extra-args-no-shell
+  source: action.yml
+  quote: Each value is passed to SafeAI as a literal argv element - never evaluated by a shell.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_github_action.py::test_action_no_shell_expansion_of_inputs
+    - tests/test_github_action.py::test_driver_build_scan_argv_no_shell
+    - tests/test_github_action.py::test_no_unsafe_shell_in_driver
+
+- id: action-pr-comment-network
+  source: action.yml
+  quote: 'NETWORK: the one explicitly enabled integration that makes a GitHub API request (announced on stderr).'
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_pr_comment.py::test_post_pr_comment_announces_integration_mode
+    - tests/test_scan_offline_runtime.py
+
+- id: action-requires-python
+  source: action.yml
+  quote: SafeAI requires Python 3.11+
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_github_action.py::test_pyproject_requires_python_3_11
+
+# --- SECURITY.md --------------------------------------------------------------
+
+- id: security-response-targets
+  source: SECURITY.md
+  quote: >-
+    | Phase | Target |
+    |-------|--------|
+    | Acknowledgment | 48 hours |
+    | Triage & severity assessment | 5 business days |
+    | Fix development (critical) | 10 business days |
+    | Fix development (high) | 30 business days |
+    | Fix development (medium/low) | Next scheduled release |
+    | Public disclosure | After fix is released |
+  kind: positioning
+  status: positioning
+  note: Response targets and disclosure policy rather than claims about achieved turnaround; no turnaround figures are published.
+
+- id: security-ownership-targets
+  source: SECURITY.md
+  quote: >-
+    | Area | Owner | Response Target |
+    |------|-------|-----------------|
+    | Core scanner | @IkarusAILabs | 5 business days |
+    | Framework adapters | @IkarusAILabs | 10 business days |
+    | GitHub Action | @IkarusAILabs | 5 business days |
+    | Rule content | Community | Best effort |
+    | Documentation | Community | Best effort |
+  kind: positioning
+  status: positioning
+  note: Ownership and response targets rather than claims about achieved turnaround; no turnaround figures are published.
+
+- id: security-heuristic-fp
+  source: SECURITY.md
+  quote: Heuristic false positives (by design — see LIMITATIONS.md)
+  kind: limitation
+  status: limitation
+
+- id: security-adapter-gaps
+  source: SECURITY.md
+  quote: Framework adapter coverage gaps (use GitHub Issues)
+  kind: limitation
+  status: limitation
+
+- id: security-fp-triage-target
+  source: SECURITY.md
+  quote: 'Target response: 10 business days for triage, fix in next patch release.'
+  kind: positioning
+  status: positioning
+  note: False-positive triage response target; no turnaround figures are published.
+
+- id: security-regression-triage-target
+  source: SECURITY.md
+  quote: 'Target response: 5 business days for triage, fix in next patch release.'
+  kind: positioning
+  status: positioning
+  note: Regression triage response target; no turnaround figures are published.
+
+# --- docs/reference/LIMITATIONS.md --------------------------------------------
+
+- id: limitations-runtime-permissions
+  source: docs/reference/LIMITATIONS.md
+  quote: code that can call a shell is not proof a deployed agent did or will be allowed to.
+  kind: limitation
+  status: limitation
+
+- id: limitations-live-identity
+  source: docs/reference/LIMITATIONS.md
+  quote: SafeAI does not verify which identity an agent assumes in production, nor effective IAM/RBAC permissions.
+  kind: limitation
+  status: limitation
+
+- id: limitations-no-execution
+  source: docs/reference/LIMITATIONS.md
+  quote: no tool calls are executed, no models are invoked, no MCP servers are probed.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_scan_offline_runtime.py
+    - tests/test_benchmarks.py::test_runner_never_uses_network_or_execution
+
+- id: limitations-data-classification
+  source: docs/reference/LIMITATIONS.md
+  quote: detected flows are pattern-based; SafeAI does not inspect actual data at rest or in transit.
+  kind: limitation
+  status: limitation
+
+- id: limitations-model-behavior
+  source: docs/reference/LIMITATIONS.md
+  quote: hallucination, jailbreak resistance, and output safety are out of scope
+  kind: limitation
+  status: limitation
+
+- id: limitations-deployment-config
+  source: docs/reference/LIMITATIONS.md
+  quote: containers, gateways, and environment overrides are only visible where expressed in scanned source/config.
+  kind: limitation
+  status: limitation
+
+- id: limitations-not-compliance
+  source: docs/reference/LIMITATIONS.md
+  quote: It is not a compliance claim and never means "this application is safe".
+  kind: limitation
+  status: limitation
+
+- id: limitations-dynamic-patterns
+  source: docs/reference/LIMITATIONS.md
+  quote: agents constructed via factories, dynamic imports, decorators, metaprogramming, or custom wrappers may reduce discovery coverage.
+  kind: limitation
+  status: limitation
+
+- id: limitations-framework-maturity
+  source: docs/reference/LIMITATIONS.md
+  quote: Experimental adapters have limited framework-specific analysis compared with Partial adapters such as LangGraph, CrewAI, and LangChain.
+  kind: limitation
+  status: limitation
+  note: Matches the Partial vs Experimental definitions in docs/reference/FRAMEWORK_SUPPORT.md.
+  replaced:
+  - quote: Early-preview adapters have lower detection confidence than LangGraph/CrewAI/LangChain.
+    until: '2026-12-21'
+    why: compared detection confidence with no comparative measurement; reworded to match the Partial vs Experimental scale in FRAMEWORK_SUPPORT.md
+
+- id: limitations-regex-fallback
+  source: docs/reference/LIMITATIONS.md
+  quote: capability findings produced by regex fallback are heuristic and may include false positives
+  kind: limitation
+  status: limitation
+
+- id: limitations-assurance-boundary
+  source: docs/reference/LIMITATIONS.md
+  quote: Every manifest carries an `assurance_boundary` object
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_assurance.py::test_boundary_in_the_manifest
+
+- id: limitations-inferred-cap
+  source: docs/reference/LIMITATIONS.md
+  quote: the rule's severity is capped at `medium` when it fired on an inferred value
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_escalation.py::test_inferred_access_mode_caps_severity_at_medium
+
+- id: limitations-inferred-count
+  source: docs/reference/LIMITATIONS.md
+  quote: '`assurance_boundary.inferred_value_count` reports exactly how many capabilities in that scan were inferred rather than declared'
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_assurance.py::test_inferred_access_modes_are_counted
+
+- id: limitations-pre-14-baseline
+  source: docs/reference/LIMITATIONS.md
+  quote: A baseline predating v1.4 yields combination-only escalations.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_capability_diff_v2.py::test_pre_14_baseline_disables_tool_attribution
+    - tests/test_assurance.py::test_pre_attribution_baseline_is_disclosed
+
+- id: limitations-combo-rule-count
+  source: docs/reference/LIMITATIONS.md
+  quote: the three `ESC_COMBO_*` combination rules
+  kind: count
+  count: combo_escalation_rules
+  claimed: 3
+  status: counted
+
+- id: limitations-confidence-meaning
+  source: docs/reference/LIMITATIONS.md
+  quote: Confidence reflects evidence quality for the detection, not the probability that a risk is real.
+  kind: limitation
+  status: limitation
+
+- id: limitations-not-production-runtime
+  source: docs/reference/LIMITATIONS.md
+  quote: 'It does not answer: "What is this agent doing in production right now?"'
+  kind: limitation
+  status: limitation
+
+- id: github-description
+  source: https://github.com/IkarusAILabs/SafeAI
+  retrieved: '2026-11-08'
+  quote: Detects capabilities, prompt risks, tool permissions, and governance gaps before deployment.
+  kind: quality
+  status: unmeasured
+  study: C-2, C-3
+
+# --- safeai-analyzer.ikaruslabs.net (not in this repository) -------------------
+
+- id: site-tagline
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: See what your AI agents can do, with evidence, before you deploy.
+  kind: quality
+  status: unmeasured
+  study: C-2 (miss rate in silent commits), C-3 (recall on incidents)
+  replaced:
+  - quote: Every AI capability in your codebase, mapped and risk-rated.
+    until: '2026-11-08'
+    why: overclaim; "every" cannot be shown
+
+- id: site-mission
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: We help teams see and review what their AI agents are allowed to do before it ships.
+  kind: quality
+  status: unmeasured
+  study: C-7 (whether maintainers act on review requests)
+  replaced:
+  - quote: We will not let our community use unsafe AI agents.
+    until: '2026-11-08'
+    why: overclaim; contradicted "does not certify that an agent is safe"
+
+- id: site-frameworks
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: SafeAI currently detects and analyzes 20 AI agent frameworks and platforms
+  kind: count
+  status: stale
+  count: frameworks
+  claimed: 20
+  note: Marked stale when new adapters were added (2026-12-28); the owner updates the website, then
+    the quote is re-taken with --web and the status returns to counted.
+  replaced:
+  - quote: SafeAI currently detects and analyzes 15 AI agent frameworks and platforms
+    until: '2026-11-08'
+    why: stale (also "15+")
+
+- id: verification-release
+  source: docs/reference/VERIFICATION.md
+  quote: 'Current release: v2.21.0'
+  kind: count
+  status: counted
+  count: release
+  claimed: 2.21.0
+  note: Fails the check at the next release until the page is updated. The
+    verify-release workflow runs the page's steps against the latest release (G-3).
+  replaced:
+  - quote: 'Current release: v2.20.0'
+    until: '2026-12-28'
+    why: release v2.21.0
+  - quote: 'Current release: v2.19.0'
+    until: '2026-12-28'
+    why: release v2.20.0
+  - quote: 'Current release: v2.18.0'
+    until: '2026-12-28'
+    why: release v2.19.0
+  - quote: 'Current release: v2.17.0'
+    until: '2026-12-07'
+    why: release v2.18.0
+  - quote: 'Current release: v2.16.0'
+    until: '2026-11-29'
+    why: release v2.17.0
+  - quote: 'Current release: v2.3.0'
+    until: '2026-11-15'
+    why: stale; thirteen releases behind, under the repository's earlier address
+
+- id: site-release
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: 'Released. Current release: v2.16.0.'
+  kind: count
+  status: stale
+  count: release
+  claimed: 2.16.0
+  note: Marked stale at the v2.17.0 release (2026-11-29); the owner updates the website, then
+    the quote is re-taken with --web and the status returns to counted.
+  replaced:
+  - quote: Completed · Pending Release
+    until: '2026-11-08'
+    why: stale; v1.7 shown as pending
+
+- id: site-community
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: Community built. Open source. Early preview.
+  kind: limitation
+  status: limitation
+  replaced:
+  - quote: Community built. Enterprise ready.
+    until: '2026-11-08'
+    why: overclaim; the same page calls enterprise governance a future direction
+
+- id: site-layer
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: A pre-deployment security layer for AI agents, alongside runtime guardrails and red-teaming
+  kind: positioning
+  status: positioning
+  study: C-4
+  note: No longer comparative; C-4 will show what SafeAI finds that the other tools do not.
+  replaced:
+  - quote: The missing security layer for AI agents
+    until: '2026-11-08'
+    why: comparative claim without C-4
+
+- id: site-offline
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: No account, server, daemon, telemetry or external network calls for Community Edition scanning.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_scan_offline_runtime.py
+  note: Telemetry is opt-in and off by default; the study tools force it off for their scans.
+
+- id: site-runs-offline
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: 100% offline
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_scan_offline_runtime.py
+  note: True of scanning; `--pr-comment-post` is an explicit, opt-in network integration.
+
+- id: site-never-execute
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: Never executes the code it scans.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_scan_offline_runtime.py
+  replaced:
+  - quote: Never execute code.
+    until: '2026-11-08'
+    why: broader than the truth; the CLI runs local read-only `git` commands
+
+- id: site-evidence-remediation
+  source: https://safeai-analyzer.ikaruslabs.net
+  retrieved: '2026-11-08'
+  quote: Every finding includes evidence and remediation guidance.
+  kind: property
+  status: tested
+  backing:
+    tests:
+    - tests/test_claims_ledger.py::test_every_fixture_finding_has_a_location_and_remediation
+  note: Checking it found TOOL_ORPHAN_IMPLEMENTED reported for the unattributed
+    bucket with no evidence; fixed 2026-11-08.
+
+# --- ikaruslabs.net/safeai ------------------------------------------------------
+
+- id: hub-early-preview
+  source: https://ikaruslabs.net/safeai
+  retrieved: '2026-11-08'
+  quote: Early preview · Static analysis before deployment
+  kind: limitation
+  status: limitation
+  replaced:
+  - quote: SafeAI is an early-preview, evidence-producing static analyser for agent authority
+    until: '2026-11-08'
+    why: the page was reworded; the early-preview limitation stays
+
+- id: hub-not-certify
+  source: https://ikaruslabs.net/safeai
+  retrieved: '2026-11-08'
+  quote: it does not certify that an agent is safe.
+  kind: limitation
+  status: limitation

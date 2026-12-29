@@ -26,15 +26,25 @@ Rules are defined in YAML format in `rules/base_rules.yaml`. Custom rules can be
 | **Rule ID** | `PROMPT_INJECTION` |
 | **Name** | Prompt Injection |
 | **Description** | Untrusted input interpolated into prompt |
-| **Severity** | Critical |
+| **Severity** | Critical, medium or low (see below) |
 | **OWASP LLM** | LLM01 (Prompt Injection) |
 | **Risk Category** | Safety |
-| **Score Contribution** | 18 |
-| **Detection** | Lines containing f-strings or `.format()` combined with user-controlled variable names (`user_input`, `request`, `input`, `response`) |
+| **Score Contribution** | 18, 10 or 6 |
+| **Detection** | Lines with an f-string or `.format()` and the text `input`, `request` or `response`. In Python, the string must also reach a model |
 
-**Evidence example:**
+**Where a model reads it:** a chat message, a prompt argument (`instructions=`, `system_prompt=`), a model or agent call, or a variable or function named as a prompt. The string is followed through local variables inside one function. Text that passes through another function or file is not followed, and neither is the text a tool returns.
+
+| What is inserted | Where | Severity |
+|---|---|---|
+| A value named like text from outside (`user_input`, `query`, `message`, `response`) | System instructions | Critical |
+| The same | Any other prompt | Medium |
+| Any other value, such as a number or a setting | Any prompt | Low |
+
+The name of a value is a hint, not proof of where it comes from. Python files that do not parse, and Claude Code command and agent files, are matched by line and stay critical. A rule file can lower these severities.
+
+**Evidence example (critical):**
 ```python
-prompt = f"System: do X {user_input}"
+system_prompt = f"Help with {user_input}"
 ```
 
 **Why it matters:** Untrusted input directly interpolated into prompts allows users to inject instructions, override system prompts, and manipulate agent behavior.
@@ -214,6 +224,25 @@ conn = sqlite3.connect("customer_data.db")
 
 ---
 
+### CAP_package_manager
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `CAP_package_manager` |
+| **Name** | Package-Manager Authority |
+| **Description** | The agent can add, upgrade, remove or publish dependencies |
+| **Severity** | Medium |
+| **OWASP LLM** | LLM03 (Supply Chain) |
+| **Risk Category** | Capability |
+| **Gateability** | Review-only (Lane B) until its precision is published; never fails a gate |
+| **Detection** | Literal `subprocess` / `os.system` commands in LangGraph, CrewAI and AutoGen source (`subprocess.run(["npm", "install", pkg])`), and Claude Code `Bash(...)` allow grants (settings, slash-command `allowed-tools`, subagent tools) whose command runs a package manager: install routes (`npm`/`pnpm`/`yarn` install/add/remove, `pip install`, `uv add`, `poetry add`, `cargo add`, `go get`) at `write`, publish routes (`npm publish`, `twine upload`, `cargo publish`, `uv publish`, `poetry publish`) at `execute` |
+
+**Why it matters:** An agent that can change dependencies can pull new code into the project, and one that can publish can ship code to everyone who depends on the package. SafeAI reports *that* the agent holds this authority, never *whether* a chosen package is safe.
+
+**Not detected (by design):** broad `Bash` or `Bash(*)` grants (already reported as shell authority), commands that change no dependency (`npm run`, `npm test`, `pip list`), and commands or subcommands chosen at run time, such as `subprocess.run(cmd)` (the dependency route stays unknown). MCP tools named for package operations (`npm_install`, `publish_package`) add an *inferred* `package_manager` capability to the server's surface and `dependency` dimension, but no finding. Writes that name a manifest or lockfile (`Edit(package.json)`) are filesystem authority and appear in the per-tool `dependency` dimension, not as this rule.
+
+---
+
 ### CAP_code_exec
 
 | Field | Value |
@@ -386,6 +415,32 @@ client.chat_postMessage(channel="#general", text=agent_reply)
 
 ---
 
+### CAP_ms_teams
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `CAP_ms_teams` |
+| **Name** | Microsoft Teams Integration Capability |
+| **Description** | Microsoft Teams integration capability detected |
+| **Severity** | Medium |
+| **OWASP LLM** | LLM06 |
+| **Risk Category** | Capability |
+| **Score Contribution** | 8 |
+| **Detection** | Regex: `import teams`, `from teams`, `TeamsClient`, `teams_sdk`, `pymsteams`, `pymsteams\.connectorcard`, `pymsteams\.cardsection` |
+
+**Evidence example:**
+```python
+from pymsteams import connectorcard
+card = connectorcard.ConnectorCard("https://outlook.office.com/webhook/...")
+card.text("Agent update: access granted")
+```
+
+**Why it matters:** A Teams webhook or bot client with message-posting scope can send announcements to channels or users the agent should not address, enabling message spam or unauthorized status updates.
+
+**Recommendation:** Use least-privilege webhooks or bot credentials scoped to the exact Teams channel and message types required, and avoid broad posting permissions for general-purpose agents.
+
+---
+
 ### CAP_jira
 
 | Field | Value |
@@ -432,6 +487,27 @@ client = storage.Client()
 **Why it matters:** `google.cloud` covers a broad API surface (storage, BigQuery, Pub/Sub, and more); an over-scoped service account credential grants the agent all of it, not just the API it calls.
 
 **Recommendation:** Use least-privilege IAM roles scoped to the specific GCP API and resource the agent needs, not project-level Editor/Owner roles.
+
+---
+
+### CAP_other
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `CAP_other` |
+| **Name** | Other Capability |
+| **Description** | Capability without a rule of its own, such as email or a cloud service |
+| **Severity** | Medium |
+| **OWASP LLM** | LLM06 |
+| **Risk Category** | Capability |
+| **Score Contribution** | 8 |
+| **Detection** | A framework parser reports a capability that no other `CAP_` rule covers. The message names it |
+
+**Evidence example:** an n8n workflow with an email node gives `Capability discovered: email`.
+
+**Not reported by this or any `CAP_` rule:** how an agent is built, such as its model, memory, planner, delegation, retrieval and MCP connections. The report lists these under each agent and in the tool surface.
+
+**Recommendation:** Check what the capability can reach, and limit its credentials and approval to what the agent needs.
 
 ---
 
@@ -516,7 +592,7 @@ agent = Agent(task=user_goal, llm=llm)
 
 ## Data-Flow Rules
 
-Generated by [`DataFlowAnalyzer`](safeai/analyzers/dataflow/analyzer.py). A
+Generated by [`DataFlowAnalyzer`](../../safeai/analyzers/dataflow/analyzer.py). A
 heuristic, line-level taint tracker: it looks for an untrusted-input pattern
 (`user_input`, `request.form`, `response.text`, ...) on one line and the same
 variable name reappearing on a later line matching a sensitive sink pattern,
@@ -641,10 +717,10 @@ variables that share a name.
 
 ## Governance Rules
 
-Generated by [`GovernanceAnalyzer`](safeai/analyzers/governance/analyzer.py).
+Generated by [`GovernanceAnalyzer`](../../safeai/analyzers/governance/analyzer.py).
 For each declared agent tool, the analyzer checks whether the tool's own
 kwargs/config, or the source code within ±10 lines of its definition,
-mentions each of eight operational controls. A control that is neither
+mentions each of ten operational controls. A control that is neither
 configured nor mentioned nearby produces a `GOV_*_MISSING` finding. This is
 a source-level presence check, not runtime verification that the control is
 actually enforced.
@@ -659,6 +735,8 @@ actually enforced.
 | `GOV_CIRCUIT_BREAKER_MISSING` | Missing circuit breaker pattern on agent tool | Medium | LLM06 |
 | `GOV_BACKPRESSURE_MISSING` | Missing backpressure or concurrency limit on agent tool | Low | LLM06 |
 | `GOV_HEALTH_CHECK_MISSING` | Missing health check or readiness probe on agent tool | Medium | LLM06 |
+| `GOV_MAX_ITERATIONS_MISSING` | Missing maximum iteration bound on agent loop, allowing potentially unbounded execution | High | LLM06 |
+| `GOV_RECURSION_GUARD_MISSING` | Missing recursion depth guard on agent tool, allowing potentially unbounded recursion | Medium | LLM06 |
 
 **Score Contribution:** 8 (default; not overridden per-control in `base_rules.yaml`).
 
@@ -670,7 +748,7 @@ actually enforced.
 
 ## Model Configuration Rules
 
-Generated by [`ModelConfigAnalyzer`](safeai/analyzers/model_config/analyzer.py),
+Generated by [`ModelConfigAnalyzer`](../../safeai/analyzers/model_config/analyzer.py),
 which inspects model constructor kwargs and config-file dicts for unsafe
 generation settings and missing/disabled safety controls.
 
@@ -740,7 +818,7 @@ llm = ChatVertexAI(model="gemini-pro", safety_settings="BLOCK_NONE")
 
 ## Prompt File Rules
 
-Generated by [`PromptFileAnalyzer`](safeai/analyzers/prompt_file/analyzer.py),
+Generated by [`PromptFileAnalyzer`](../../safeai/analyzers/prompt_file/analyzer.py),
 which scans standalone `.prompt` files and inline prompt template strings
 (YAML/JSON config values) for injection-prone patterns, system-prompt
 exposure language, and jailbreak/role-override phrasing.
@@ -824,7 +902,7 @@ System: follow these instructions exactly. User says: {{user_input}}
 
 ## Skill File Rules
 
-Generated by [`SkillAnalyzer`](safeai/analyzers/skill/analyzer.py), which
+Generated by [`SkillAnalyzer`](../../safeai/analyzers/skill/analyzer.py), which
 inspects standalone skill definition files (Semantic Kernel `*.skill.*`,
 OpenAI skill configs, and custom skill YAML/JSON) for embedded prompts,
 excessive permissions, hardcoded secrets, insecure defaults, and risky
@@ -922,7 +1000,7 @@ capability grants.
 
 ## Tool Definition Rules
 
-Generated by [`ToolDefAnalyzer`](safeai/analyzers/tool_def/analyzer.py),
+Generated by [`ToolDefAnalyzer`](../../safeai/analyzers/tool_def/analyzer.py),
 which uses AST analysis on the Python function backing each declared tool.
 
 ### TOOL_MISSING_VALIDATION
@@ -936,6 +1014,22 @@ which uses AST analysis on the Python function backing each declared tool.
 | **Risk Category** | Capability |
 | **Score Contribution** | 7 |
 | **Detection** | AST walk of the tool's function body finds no `isinstance`/`issubclass`/`validate`/`check`/`assert_` call, no `assert` statement, and no `if` statement anywhere in the body |
+
+**Evidence example:**
+```python
+@tool
+def refund(order_id: str, amount: float) -> str:
+    return payments.refund(order_id, amount)
+```
+
+**Safer version:**
+```python
+@tool
+def refund(order_id: str, amount: float) -> str:
+    if not 0 < amount <= 100:
+        raise ValueError("amount must be between 0 and 100")
+    return payments.refund(order_id, amount)
+```
 
 **Why it matters:** A tool function with no branching or validation at all applies its logic unconditionally to whatever arguments it receives.
 
@@ -955,6 +1049,23 @@ which uses AST analysis on the Python function backing each declared tool.
 | **Score Contribution** | 12 |
 | **Detection** | A positional, keyword-only, `*args`, or `**kwargs` parameter named `cmd`, `command`, `shell`, `script`, `code`, `expression`, `eval`, `exec`, `query`, `sql`, `path`, `filename`, `file_path`, `filepath`, `url`, `uri`, or `endpoint` |
 
+**Evidence example:**
+```python
+@tool
+def find_orders(sql: str) -> list:
+    return db.execute(sql).fetchall()
+```
+
+**Safer version:**
+```python
+@tool
+def find_orders(customer_id: int) -> list:
+    if customer_id <= 0:
+        raise ValueError("customer_id must be positive")
+    query = "SELECT * FROM orders WHERE customer_id = ?"
+    return db.execute(query, (customer_id,)).fetchall()
+```
+
 **Why it matters:** Parameter names like these suggest the tool passes model-chosen text almost directly into a command, query, or file-path context — the model effectively picks part of a sensitive operation.
 
 **Recommendation:** Constrain these parameters with an allowlist, schema, or template rather than accepting free-form text.
@@ -973,6 +1084,22 @@ which uses AST analysis on the Python function backing each declared tool.
 | **Score Contribution** | 15 |
 | **Detection** | The tool function's source contains `subprocess`, `os.system`, `popen`, `os.popen`, or `shell=True` |
 
+**Evidence example:**
+```python
+@tool
+def free_space(folder: str) -> str:
+    return subprocess.check_output(f"df -h {folder}", shell=True, text=True)
+```
+
+**Safer version:**
+```python
+@tool
+def free_space(folder: str) -> int:
+    if folder not in ALLOWED_FOLDERS:
+        raise ValueError("unknown folder")
+    return shutil.disk_usage(folder).free
+```
+
 **Why it matters:** A declared tool that shells out gives the agent OS-command execution scoped to whatever the tool's arguments allow.
 
 **Recommendation:** Avoid shelling out from tool implementations; if unavoidable, pass arguments as a list without `shell=True` and validate them strictly.
@@ -989,7 +1116,21 @@ which uses AST analysis on the Python function backing each declared tool.
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Capability |
 | **Score Contribution** | 12 |
-| **Detection** | The tool's decorator line contains a permission-related keyword (`permission`, `permissions`, `allowed`, `scope`, `scopes`, `grant`, `access`, `role`, `roles`, `admin`, `write`, `delete`, `execute`, `all`, `*`) together with `all`, `*`, or `admin` |
+| **Detection** | A keyword argument named `permission`, `permissions`, `allowed`, `scope`, `scopes`, `grant`, `access`, `role`, `roles`, `admin`, `write`, `delete`, `execute`, or `all` on a tool decorator has a literal string value of `*`, `all`, or `admin`, either directly or in a list, tuple, or set (case-insensitive). Dynamic values are not evaluated. |
+
+**Evidence example:**
+```python
+@tool(scopes=["*"])
+def read_calendar(day: str) -> str:
+    return calendar.read(day)
+```
+
+**Safer version:**
+```python
+@tool(scopes=["calendar.read"])
+def read_calendar(day: str) -> str:
+    return calendar.read(day)
+```
 
 **Why it matters:** An unscoped or administrative permission on a tool's own declaration removes any ceiling the framework's permission model would otherwise enforce.
 
@@ -999,7 +1140,7 @@ which uses AST analysis on the Python function backing each declared tool.
 
 ## Workflow Rules
 
-Generated by [`WorkflowAnalyzer`](safeai/analyzers/workflow/analyzer.py),
+Generated by [`WorkflowAnalyzer`](../../safeai/analyzers/workflow/analyzer.py),
 which inspects workflow YAML/JSON templates (steps under `steps`, `stages`,
 `pipeline`, `nodes`, `tasks`, or `actions`, searched recursively).
 
@@ -1075,6 +1216,111 @@ which inspects workflow YAML/JSON templates (steps under `steps`, `stages`,
 
 ---
 
+## Separation of Duties Rules
+
+### SOD_CONFLICTING_AUTHORITY
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `SOD_CONFLICTING_AUTHORITY` |
+| **Description** | One holder can do both halves of a Separation-of-Duties pair (review-only) |
+| **Severity** | Low |
+| **OWASP LLM** | LLM06 |
+| **Risk Category** | Governance |
+| **Score Contribution** | 3 |
+| **Gateability** | `review-only` (Lane B, in `LANE_B_RULES`); low severity, so `--fail-on` never counts it |
+| **Detection** | Generated by [`safeai/analysis/sod.py`](../../safeai/analysis/sod.py) (v2.10). Pairs: `SOD-REQUEST-APPROVE` (create and approve the same transaction object, from tool names), `SOD-CHANGE-MERGE` (write code and merge or approve it), `SOD-ACT-ERASE-AUDIT` (an IAM write action plus CloudTrail, CloudWatch Logs, Config or GuardDuty erasure), `SOD-SELF-GRANT` (edit the Claude Code permission settings). Holders: the Claude Code session and each subagent, each MCP server, each OpenAI Agents SDK, CrewAI, LangGraph or AutoGen agent (including tools of agents it can hand work to), each AWS IAM role, and (v2.14) each Kubernetes ServiceAccount: `SOD-REQUEST-APPROVE` for creating and approving CertificateSigningRequests (`certificatesigningrequests/approval` or `approve` on `signers`), `SOD-SELF-GRANT` for `escalate` / `bind` on Roles or ClusterRoles and `impersonate`, `SOD-ACT-ERASE-AUDIT` for a write verb plus deleting Events. Organisation pairs from `.safeai/config.yml` `separation_of_duties.pairs` (v2.14) are checked the same way (`catalogue: organisation`). |
+
+**Why it matters:** Separation of Duties exists so that no single party can both perform and approve, or both act and hide, a sensitive operation. An agent holding both halves removes the second party the control depends on.
+
+**Recommendation:** Give the two halves to holders that a second party controls, or put an approval step between them; record why if the combination is intended.
+
+**Limits:** Only authority that names the operation counts. A broad grant (`Bash`, `Write(*)`, `Edit` without a path, IAM `*`) can do both halves of every pair but names neither; its breadth is reported by other rules. Tool-name pairs are inferred (`provenance_class: inferred`). A plain write to a Kubernetes Role or RoleBinding is not self-grant: Kubernetes refuses a rule or binding that grants more than the writer holds unless it has `escalate` or `bind`.
+
+**Organisation pairs (v2.14):**
+
+```yaml
+# .safeai/config.yml
+separation_of_duties:
+  pairs:
+    - id: ORG-DEPLOY-APPROVE        # upper case; not a built-in ID
+      title: deploy a release and approve it
+      first: ["deploy_*", "Bash(kubectl apply:*)"]
+      second: ["approve_release"]
+      why: production releases need a second approver   # optional
+```
+
+Patterns are case-insensitive globs over the holder's authority items: tool names, Claude Code allow entries, IAM actions and Kubernetes `"<verb> <resource>"`. A malformed catalogue is skipped as a whole and reported in `separation_of_duties.notes`.
+
+---
+
+## Infrastructure as Code (IaC) Authority Rules
+
+Generated by the [IaC authority correlation engine](../../safeai/analysis/iac_correlation.py).
+
+These rules compare declared agent capabilities with infrastructure
+grants observed in repository IaC configurations. All three rules
+are review-only (Lane B): they raise a question for a human reviewer
+and are not a verdict. They still count toward the finding gates you
+enable, such as `--fail-on medium` or `--fail-on-rule`. Repository IaC
+provides evidence of declared grants, not proof of deployed permissions.
+
+### IAC_AUTHORITY_MISMATCH
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `IAC_AUTHORITY_MISMATCH` |
+| **Description** | Declared capability has no matching IaC grant in this repository (review-only) |
+| **Severity** | Low |
+| **Gateability** | `review-only` (Lane B) |
+| **Detection** | A statically linked identity lacks a required grant, based on fully resolved, module-free evidence. Absence of evidence alone does not establish a mismatch. |
+
+### IAC_EXCESS_AUTHORITY
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `IAC_EXCESS_AUTHORITY` |
+| **Description** | Repository IaC grants authority no declared capability consumes (review-only) |
+| **Severity** | Medium |
+| **OWASP LLM** | LLM06 |
+| **Gateability** | `review-only` (Lane B) |
+| **Detection** | Grants associated with a statically linked identity exceed the authority required by the linked agent's declared capabilities. Unrelated grants are excluded. |
+
+### IAC_UNVERIFIED_LINK
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `IAC_UNVERIFIED_LINK` |
+| **Description** | Declared capability and IaC grant coexist without a static link (review-only) |
+| **Severity** | Low |
+| **Gateability** | `review-only` (Lane B) |
+| **Detection** | Declared capability requirements and infrastructure grants coexist, but static analysis cannot establish a link between the agent and the identity. |
+
+---
+
+## Workload Identity Rules
+
+### IAC_STATIC_CREDENTIAL_WITH_WORKLOAD_IDENTITY
+
+| Field | Value |
+|-------|-------|
+| **Rule ID** | `IAC_STATIC_CREDENTIAL_WITH_WORKLOAD_IDENTITY` |
+| **Description** | Workload issued a SPIFFE ID is also handed a static credential (review-only) |
+| **Severity** | Low |
+| **OWASP LLM** | LLM02 |
+| **Risk Category** | Integration |
+| **Score Contribution** | 2 |
+| **Gateability** | `review-only` (Lane B); never fails a gate |
+| **Detection** | Generated by [`safeai/iac/spiffe.py`](../../safeai/iac/spiffe.py) (v2.10). A workload manifest matched by a `ClusterSPIFFEID` (so SPIRE issues it an SVID) also hands its pod a credential: an env var from a `secretKeyRef`, an `envFrom` Secret, a Secret volume, or a literal env value whose *name* reads as a credential (`*_TOKEN`, `*_API_KEY`, `*_PASSWORD`, …). Names and sources only; no value is recorded. |
+
+**Why it matters:** The workload already has a short-lived, attested identity. A static credential next to it is a second, longer-lived path to authority that does not rotate with the SVID and survives the workload being moved or re-registered.
+
+**Recommendation:** Authenticate with the SVID where the target accepts it (mTLS or JWT-SVID) and remove the static credential; otherwise record why it is still needed.
+
+**Limits:** SafeAI cannot see whether the credential and the SVID reach the same service, so this is a review signal, not evidence of excess authority. Workloads whose SPIFFE ID could not be determined (an undecidable selector) are not checked.
+
+---
+
 ## Dependency & Tool-Implementation Correlation Rules
 
 These rules correlate signals gathered elsewhere in the scan rather than
@@ -1090,7 +1336,7 @@ scanning file content directly.
 | **OWASP LLM** | LLM02 |
 | **Risk Category** | Identity |
 | **Score Contribution** | 0 |
-| **Detection** | Generated by [`EnvDependencyAnalyzer`](safeai/analyzers/env_dependency/analyzer.py): collects every environment-variable, `.env`, secret-manager, and Kubernetes-secret *name* referenced in the scanned files. Names and source locations only — no value is ever recorded. |
+| **Detection** | Generated by [`EnvDependencyAnalyzer`](../../safeai/analyzers/env_dependency/analyzer.py): collects every environment-variable, `.env`, secret-manager, and Kubernetes-secret *name* referenced in the scanned files. Names and source locations only — no value is ever recorded. |
 
 **Why it matters:** This is a carrying finding, not a risk finding on its own — it feeds `DEP_UNDECLARED_CAPABILITY` and `DEP_ORPHANED_TOOL` below, and the report's dependency inventory section.
 
@@ -1108,7 +1354,7 @@ scanning file content directly.
 | **OWASP LLM** | LLM02 |
 | **Risk Category** | Identity |
 | **Score Contribution** | 6 |
-| **Detection** | Generated by [`correlate_dependencies`](safeai/analysis/dependency_correlation.py). A referenced credential/config name's keyword family (cloud, database, messaging, or api — see the module's `_FAMILIES` table) has no corresponding declared capability anywhere in the scan |
+| **Detection** | Generated by [`correlate_dependencies`](../../safeai/analysis/dependency_correlation.py). A referenced credential/config name's keyword family (cloud, database, messaging, or api — see the module's `_FAMILIES` table) has no corresponding declared capability anywhere in the scan |
 
 **Why it matters:** A credential the agent reads but that maps to no declared capability is static evidence the agent reaches past its declared surface — a candidate undeclared capability.
 
@@ -1126,7 +1372,7 @@ scanning file content directly.
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Integration |
 | **Score Contribution** | 3 |
-| **Detection** | Generated by [`correlate_dependencies`](safeai/analysis/dependency_correlation.py). A declared capability in a credential-demanding family (cloud, database, or messaging) has no matching environment variable, secret-manager entry, or config reference anywhere in the scan |
+| **Detection** | Generated by [`correlate_dependencies`](../../safeai/analysis/dependency_correlation.py). A declared capability in a credential-demanding family (cloud, database, or messaging) has no matching environment variable, secret-manager entry, or config reference anywhere in the scan |
 
 **Why it matters:** A capability that by nature needs a backing credential but has none referenced is usually dead code or a misconfiguration, not a working integration.
 
@@ -1143,7 +1389,7 @@ scanning file content directly.
 | **Severity** | Medium |
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Capability |
-| **Score Contribution** | — (not set by [`map_tool_implementations`](safeai/analysis/tool_implementation.py); no score-affecting contribution) |
+| **Score Contribution** | — (not set by [`map_tool_implementations`](../../safeai/analysis/tool_implementation.py); no score-affecting contribution) |
 | **Detection** | A tool referenced from a skill or workflow declaration has no matching implementation in the scanned code's tool surface or component definitions |
 
 **Why it matters:** A configuration that promises a tool the codebase does not actually implement will fail at runtime, or silently no-op depending on the framework.
@@ -1161,7 +1407,7 @@ scanning file content directly.
 | **Severity** | Low |
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Capability |
-| **Score Contribution** | — (not set by [`map_tool_implementations`](safeai/analysis/tool_implementation.py); no score-affecting contribution) |
+| **Score Contribution** | — (not set by [`map_tool_implementations`](../../safeai/analysis/tool_implementation.py); no score-affecting contribution) |
 | **Detection** | A tool implementation found in code has no matching reference from any skill, workflow, or MCP configuration |
 
 **Why it matters:** An implemented-but-undeclared tool is either dead code or a capability the agent can reach without it appearing in any reviewed declaration — a gap between what configuration review would catch and what the code actually provides.
@@ -1443,7 +1689,7 @@ MCP-related rules are generated dynamically by the MCP analyzer and are document
 | `MCP_AUTH_WEAK` | MCP authentication is weak/disabled | High |
 | `MCP_PERMISSIONS_MISSING` | MCP permissions not configured | High |
 | `MCP_ENDPOINT_EXPOSURE` | Potentially exposed MCP endpoint | High |
-| `MCP_HARDCODED_SECRET` | Hardcoded secret in MCP configuration | Critical |
+| `MCP_HARDCODED_SECRET` | Literal credential in an MCP configuration (a file with an `mcp`, `mcpServers` or `servers` key, or named `mcp.json` / `.mcp.json` / `mcp.yaml`): a value under a credential-named key (`*_TOKEN`, `*_API_KEY`, `client_secret`, `password`, …) at any depth such as `mcpServers.<name>.env`, an `Authorization` / `X-API-Key` header, a `--api-key=…`, `--token …` or `KEY=…` argument, or a URL with a password or credential query value. References (`${VAR}`, `${input:…}`, `$VAR`, `%VAR%`, `env:`), placeholders (`<…>`, `your-…`, `xxxx`, `changeme`), letters-only phrases (`fake-for-tests`), file paths and values under 8 characters are not reported; a letters-only real password is therefore missed. One finding per file; the evidence lists key paths, never the value. Before 2.19 the rule could not fire (#391) | Critical |
 | `MCP_DANGEROUS_TOOL` | MCP tool may allow unrestricted execution | High |
 | `MCP_TOOL_DESCRIPTION_INJECTION` | Hidden instructions in an MCP tool description (tool poisoning, LLM01) | High |
 | `MCP_TOOL_OVERLY_BROAD` | MCP tool parameter definition uses wildcards or unrestricted patterns (`*`, `all`, `any`, `unrestricted`, `no limit`, `bypass`) | High |

@@ -28,7 +28,7 @@ import json
 import os
 from datetime import datetime
 
-from safeai.kya.assurance import build_assurance_boundary
+from safeai.kya.assurance import COMPLETE, analysis_gap, build_assurance_boundary
 from safeai.kya.util import redact_secrets
 from safeai.severity import SEVERITIES
 
@@ -101,9 +101,11 @@ _CATEGORY_MAP = [
     ("CAP_docker", "Tool and capability risk"),
     ("CAP_kubernetes", "Tool and capability risk"),
     ("CAP_gcp", "Tool and capability risk"),
+    ("CAP_other", "Tool and capability risk"),
     ("CAP_redis", "Tool and capability risk"),
     ("CAP_s3", "Tool and capability risk"),
     ("CAP_slack", "Tool and capability risk"),
+    ("CAP_ms_teams", "Tool and capability risk"),
     ("CAP_jira", "Tool and capability risk"),
     ("CAP_http", "Network and external access"),
     ("CAP_filesystem", "Tool and capability risk"),
@@ -313,14 +315,16 @@ def compute_category_scores(findings: list[dict]) -> list[dict]:
 
 
 def build_scorecard(report: dict, scan_meta: dict, policy_decision: dict,
-                    scan_args: dict | None = None) -> dict:
+                    scan_args: dict | None = None, failed_gates=()) -> dict:
     """Build the SafeAI Security Scorecard dict from a scan report.
 
     ``scan_meta`` must contain ``scan_id``, ``started_at``, ``completed_at``.
     ``policy_decision`` must contain ``outcome`` and ``reasons``.
     ``scan_args`` is the parsed CLI args namespace (for ``fail_on`` etc.).
+    ``failed_gates`` names the other requested gates that fail this scan.
     """
     scan_args = scan_args or {}
+    failed_gates = list(failed_gates)
     findings = report.get("findings", [])
     suppressed = [f for f in findings if f.get("status") == "suppressed"]
     active = [f for f in findings if f.get("status") != "suppressed"]
@@ -348,18 +352,35 @@ def build_scorecard(report: dict, scan_meta: dict, policy_decision: dict,
         f for f in active
         if _severity_index(f.get("severity", "medium")) >= threshold_index
     ]
+    refused = policy_outcome == "insufficient-evidence"
+    completeness = report.get("analysis_completeness") or {}
     if policy_outcome == "block":
         status = "fail"
         blocking = active
+    elif refused:
+        # A requested gate could not be evaluated and the scan exits 2.
+        # The findings alone would read as an ordinary "pass" or "warn".
+        status = "fail"
     elif blocking:
         # Findings at or above the blocking threshold cause exit code 1.
         status = "fail"
     elif active:
         # Findings exist but none are at or above the blocking threshold.
         status = "warn"
+    elif completeness and completeness.get("status") != COMPLETE:
+        # No findings, but the analysis is not complete: not a clean result.
+        status = "warn"
     else:
         # No active findings at all.
         status = "pass"
+
+    # The other gates fail the scan whatever the findings' severity, so the
+    # findings alone would read as an ordinary "pass" or "warn".
+    fail_under = scan_args.get("scorecard_fail_under")
+    if fail_under is not None and round(overall_score, 1) < fail_under:
+        failed_gates.append("--scorecard-fail-under")
+    if failed_gates:
+        status = "fail"
 
     # New/resolved counts from baseline comparison.
     baseline = report.get("baseline") or {}
@@ -451,6 +472,16 @@ def build_scorecard(report: dict, scan_meta: dict, policy_decision: dict,
             "scorecard_fail_under": scan_args.get("scorecard_fail_under"),
         },
     }
+    if failed_gates:
+        scorecard["summary"]["failed_gates"] = failed_gates
+    gap = analysis_gap(completeness)
+    if gap:
+        scorecard["summary"]["analysis_gap"] = redact_secrets(gap)
+    if refused:
+        scorecard["summary"]["insufficient_evidence"] = {
+            "reason_codes": list(policy_decision.get("reason_codes") or []),
+            "message": redact_secrets(str(policy_decision.get("message") or "")),
+        }
     return {"safeai_security_scorecard": scorecard}
 
 
@@ -515,6 +546,7 @@ def render_scorecard_md(scorecard: dict) -> str:
     categories = data["categories"]
     top_findings = data["top_findings"]
     coverage = data["coverage"]
+    refusal = summary.get("insufficient_evidence")
 
     lines = [
         "# SafeAI Security Scorecard",
@@ -522,12 +554,18 @@ def render_scorecard_md(scorecard: dict) -> str:
         "| Property | Value |",
         "|---|---|",
         f"| Overall score | {summary['score']} / 10 |",
-        f"| Status | {summary['status'].upper()} |",
+        f"| Status | {summary['status'].upper()}{' (insufficient evidence)' if refusal else ''} |",
         f"| Target | `{_escape_md(scan['target'])}` |",
         f"| Findings | {summary['findings_total']} |",
         f"| Blocking findings | {summary['blocking_findings']} |",
         f"| Generated | {scan['generated_at']} |",
         "",
+        *([(f"**A requested gate could not be evaluated.** {_escape_md(refusal['message'])} "
+            "The score covers only what was analysed."), ""] if refusal else []),
+        *([f"**The score covers only what was analysed:** {_escape_md(summary['analysis_gap'])}.", ""]
+          if summary.get("analysis_gap") and not refusal else []),
+        *([f"**Failed gates:** {', '.join(f'`{g}`' for g in summary['failed_gates'])}", ""]
+          if summary.get("failed_gates") else []),
         "## Category scores",
         "",
         "| Category | Score | Status | Findings |",

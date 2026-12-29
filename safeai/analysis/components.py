@@ -49,7 +49,7 @@ _MODEL_NAME_RE = re.compile(
 )
 
 # Python decorator names that mark tool definitions.
-_TOOL_DECORATOR_NAMES = {"tool", "Tool", "function_tool", "mcp_tool", "kernel_function", "skill_function"}
+_TOOL_DECORATOR_NAMES = {"tool", "tool_plain", "Tool", "function_tool", "mcp_tool", "kernel_function", "skill_function"}
 
 # Common framework tool-definition call names.
 _TOOL_CALL_NAMES = {"Tool", "StructuredTool", "function_tool", "mcp_tool", "ToolDefinition", "tool"}
@@ -177,7 +177,8 @@ def _extract_tool_definitions(path, content, semantic_doc=None):
     for fname, fdef in semantic_doc.functions.items():
         decorators = fdef.get("decorators", [])
         for dec in decorators:
-            if dec in _TOOL_DECORATOR_NAMES or dec.endswith("_tool"):
+            base = dec.rsplit(".", 1)[-1]
+            if base in _TOOL_DECORATOR_NAMES or base.endswith("_tool"):
                 comps.append({
                     "type": "tool",
                     "subtype": "decorated_function",
@@ -222,7 +223,8 @@ def _extract_model_configs(path, content):
         data = None
 
     if isinstance(data, dict):
-        model_keys = {k.lower() for k in data}
+        # YAML 1.1 reads a workflow's `on:` key as True, so keys may not be strings.
+        model_keys = {str(k).lower() for k in data}
         if _MODEL_CONFIG_KEYS & model_keys:
             comps.append({
                 "type": "model_config",
@@ -370,6 +372,7 @@ def extract_components(files, file_cache, semantic_docs=None, diagnostics=None):
                     diagnostics.append({
                         "file": path,
                         "stage": "component_extraction",
+                        "kind": "extractor_error",
                         "extractor": extractor.__name__,
                         "error": str(exc),
                     })

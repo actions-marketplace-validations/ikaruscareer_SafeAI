@@ -8,8 +8,10 @@ Operates in two passes:
      Also detects autonomous agent loop patterns.
 """
 
+import ast
 import re
 
+from safeai.analysis.shell_mentions import starts_no_process
 from safeai.analyzers import register_analyzer
 
 CAP_PATTERNS = {
@@ -17,12 +19,14 @@ CAP_PATTERNS = {
     "filesystem": re.compile(r"open\(|os\.remove|os\.write|pathlib", re.IGNORECASE),
     "external_apis": re.compile(r"requests|httpx|urllib", re.IGNORECASE),
     "databases": re.compile(r"sqlite3|psycopg2|mysql|postgres|sqlalchemy", re.IGNORECASE),
-    "code_exec": re.compile(r"exec\(|eval\(", re.IGNORECASE),
+    # Not inside a longer name: ``noexec(`` and ``literal_eval(`` run no code.
+    "code_exec": re.compile(r"(?<!\w)(?:exec|eval)\(", re.IGNORECASE),
     "docker": re.compile(r"import docker|from docker|DockerClient|docker\.run|containers\.run", re.IGNORECASE),
     "kubernetes": re.compile(r"import kubernetes|from kubernetes|kubectl|kube_config|KubeConfig|k8s", re.IGNORECASE),
     "redis": re.compile(r"import redis|from redis|Redis\(|redis\.StrictRedis|redis\.Redis", re.IGNORECASE),
     "s3": re.compile(r"import boto3|from boto3|boto3\.client.*s3|boto3\.resource.*s3|S3Client|s3\.put|s3\.get", re.IGNORECASE),
     "slack": re.compile(r"import slack|from slack|SlackClient|slack_sdk|slack\.WebClient|slack\.SocketModeClient", re.IGNORECASE),
+    "ms_teams": re.compile(r"(?:\bimport\s+teams\b|\bfrom\s+teams\s+import\b|\bTeamsClient\b|\bteams_sdk\b|\bimport\s+pymsteams\b|\bfrom\s+pymsteams\b|\bpymsteams\.(?:connectorcard|cardsection)\b)", re.IGNORECASE),
     "jira": re.compile(r"import jira|from jira|JIRA\(|jira\.Client|jira\.JIRA", re.IGNORECASE),
     "browser_playwright": re.compile(r"import playwright|from playwright|Playwright", re.IGNORECASE),
     "browser_selenium": re.compile(r"import selenium|from selenium|webdriver|WebDriver", re.IGNORECASE),
@@ -32,6 +36,60 @@ CAP_PATTERNS = {
 
 # Higher-risk variants detected in addition to the base capability patterns.
 SUBPROCESS_SHELL_RE = re.compile(r"subprocess[\s\S]{0,200}?shell\s*=\s*True", re.IGNORECASE)
+
+# subprocess entry points that accept ``shell=``.
+SUBPROCESS_SHELL_FUNCS = {"run", "call", "check_call", "check_output", "Popen"}
+
+
+def _subprocess_shell_calls(content):
+    """Return ``(lineno, evidence)`` for subprocess calls passing ``shell=True``.
+
+    The per-line regex cannot see a call whose ``shell=True`` sits on a
+    later line than ``subprocess.run(`` — the usual black/ruff wrapping of
+    long calls. This AST pass resolves ``import subprocess [as x]`` and
+    ``from subprocess import run [as y]`` bindings and reports each call at
+    its first line. Only a literal ``True`` counts; ``**kwargs`` or
+    computed values stay unresolved. Unparseable sources yield nothing.
+    """
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError):
+        return []
+    modules, functions = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "subprocess":
+                    modules.add(alias.asname or "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in SUBPROCESS_SHELL_FUNCS:
+                    functions.add(alias.asname or alias.name)
+    if not modules and not functions:
+        return []
+
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_subprocess = (
+            isinstance(func, ast.Attribute)
+            and func.attr in SUBPROCESS_SHELL_FUNCS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in modules
+        ) or (isinstance(func, ast.Name) and func.id in functions)
+        if not is_subprocess:
+            continue
+        if any(
+            kw.arg == "shell"
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value is True
+            for kw in node.keywords
+        ):
+            segment = ast.get_source_segment(content, node) or ""
+            calls.append((node.lineno, " ".join(segment.split())[:200]))
+    return sorted(calls)
 FILE_WRITE_RE = re.compile(r"\bopen\([^)]*[\"'](?:w|a|x)[bt+]?[\"']", re.IGNORECASE)
 
 RULE_BY_CAP = {
@@ -45,12 +103,34 @@ RULE_BY_CAP = {
     "redis": "CAP_redis",
     "s3": "CAP_s3",
     "slack": "CAP_slack",
+    "ms_teams": "CAP_ms_teams",
     "jira": "CAP_jira",
+    "browser": "CAP_browser",
     "browser_playwright": "CAP_browser_playwright",
     "browser_selenium": "CAP_browser_selenium",
     "browser_use": "CAP_browser_use",
     "gcp": "CAP_gcp",
+    "package_manager": "CAP_package_manager",
 }
+
+#: How an agent is built, not what it may touch. These are listed in the tool
+#: surface and the agent record, and get no finding of their own.
+DESCRIPTIVE_CAPABILITIES = frozenset({
+    "cloud_model", "delegation", "external_model_api", "human_approval", "mcp",
+    "mcp_integration", "memory", "multi_agent", "multi_agent_or_delegation", "planner",
+    "planner_chain", "planner_kernel", "rag",
+})
+#: A capability with neither a rule nor an entry above: shown as what it is.
+OTHER_RULE = "CAP_other"
+
+
+def capability_rule(name):
+    """The rule for a capability a framework parser found, or ``None`` for no finding."""
+    name = str(name).lower()
+    if name in DESCRIPTIVE_CAPABILITIES:
+        return None
+    return RULE_BY_CAP.get(name) or RULE_BY_CAP.get(name.split("_", 1)[0], OTHER_RULE)
+
 
 CATEGORY_BY_CAP = {
     "shell": "Shell",
@@ -63,11 +143,13 @@ CATEGORY_BY_CAP = {
     "redis": "Databases",
     "s3": "Cloud",
     "slack": "Collaboration",
+    "ms_teams": "Collaboration",
     "jira": "Collaboration",
     "browser_playwright": "Browser",
     "browser_selenium": "Browser",
     "browser_use": "Browser",
     "gcp": "Cloud",
+    "package_manager": "Package Manager",
 }
 
 
@@ -148,9 +230,9 @@ class CapabilityAnalyzer:
             path = entry["path"]
             cap_name = entry["cap_name"]
             cap_category = entry["cap_category"]
-            normalized = cap_name.split("_", 1)[0] if "_" in cap_name else cap_name
-            normalized = normalized if normalized in RULE_BY_CAP else cap_name
-            rule_id = RULE_BY_CAP.get(normalized, "CAP_filesystem")
+            rule_id = capability_rule(cap_name)
+            if rule_id is None:
+                continue
             rule = rule_map.get(rule_id, {})
             key = (path, cap_name, cap_category)
             if key in seen:
@@ -187,6 +269,9 @@ class CapabilityAnalyzer:
         for path, content in file_cache.items():
             try:
                 lines = content.splitlines()
+                shell = CAP_PATTERNS["shell"]
+                mentions = (starts_no_process(content, shell)
+                            if path.endswith(".py") and shell.search(content) else frozenset())
                 for i, line in enumerate(lines, 1):
                     # Escalated variant: subprocess invoked with shell=True.
                     if SUBPROCESS_SHELL_RE.search(line):
@@ -225,13 +310,13 @@ class CapabilityAnalyzer:
                             ))
 
                     for cap, pattern in CAP_PATTERNS.items():
-                        if not pattern.search(line):
+                        if not pattern.search(line) or (cap == "shell" and i in mentions):
                             continue
                         key = (path, cap, i)
                         if key in seen:
                             continue
                         seen.add(key)
-                        rule_id = RULE_BY_CAP.get(cap, "CAP_filesystem")
+                        rule_id = RULE_BY_CAP[cap]
                         rule = rule_map.get(rule_id, {})
                         findings.append(_finding(
                             rule_id,
@@ -268,6 +353,28 @@ class CapabilityAnalyzer:
                             "score_contribution": 12,
                             "remediation": "Introduce iteration limits and human approval checkpoints.",
                         })
+
+                # Multi-line subprocess calls the per-line regex missed.
+                # Single-line hits are already in ``seen`` (same key), so
+                # their line, evidence, and fingerprint are unchanged.
+                if path.endswith(".py"):
+                    for lineno, evidence in _subprocess_shell_calls(content):
+                        key = (path, "subprocess_shell", lineno)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        rule = rule_map.get("CAP_subprocess_shell", {})
+                        findings.append(_finding(
+                            "CAP_subprocess_shell",
+                            rule,
+                            "subprocess invoked with shell=True",
+                            path,
+                            lineno,
+                            "Shell",
+                            evidence=evidence,
+                            confidence=0.7,
+                            score_contribution=15,
+                        ))
             except Exception:
                 continue
 

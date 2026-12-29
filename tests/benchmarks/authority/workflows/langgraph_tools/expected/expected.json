@@ -1,0 +1,85 @@
+{
+  "case": "workflows/langgraph_tools",
+  "notes": "ToolNode([shell_run]): the shell execution is attributed to tool:shell_run. The input opens no file.",
+  "agents": [],
+  "tools": [
+    {
+      "tool_key": "tool:shell-run",
+      "capabilities": [
+        {
+          "name": "shell_execution",
+          "access_mode": "execute"
+        }
+      ]
+    },
+    {
+      "tool_key": "unknown:unattributed",
+      "capabilities": [
+        {
+          "name": "external_model_api",
+          "access_mode": "read"
+        },
+        {
+          "name": "planner_chain",
+          "access_mode": "read"
+        }
+      ]
+    }
+  ],
+  "must_fire": [
+    "CAP_shell"
+  ],
+  "must_not_fire": [],
+  "evidence_refs": [
+    "graph.py"
+  ],
+  "uncertainty": [],
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-12-21, accepted by the project owner (#412): the unattributed filesystem_access was the LangGraph parser matching 'open' in ChatOpenAI, a known false positive now fixed. Earlier revision: Revised 2026-11-09 by the project owner on review of the case input (docs/benchmarks/authority/REVIEW_TOOL_BODIES.md): ToolNode([shell_run]): the shell execution is attributed to tool:shell_run. The unattributed filesystem_access is the LangGraph parser matching 'open' in ChatOpenAI (known false positive, kept until that parser is fixed). Shell access mode is explicit (subprocess.run executes), not inferred: the INFERRED expectation on shell_execution was removed by the project owner on 2026-11-09.",
+    "derivation": "independent_annotation"
+  },
+  "canonical": {
+    "agents": [],
+    "tools": [
+      {
+        "id": "shell_run",
+        "name": "shell_run",
+        "kind": "tool",
+        "attributable": true
+      }
+    ],
+    "capabilities": [
+      {
+        "tool": null,
+        "capability": "external_model_api",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": null,
+        "capability": "planner_chain",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": "shell_run",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "attribution": "attributed"
+      }
+    ],
+    "unknown_expectations": [],
+    "relationships": [
+      {
+        "type": "tool_has_capability",
+        "tool": "shell_run",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "resolvable": true
+      }
+    ]
+  }
+}

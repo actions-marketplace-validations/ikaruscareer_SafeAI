@@ -15,6 +15,9 @@ jobs:
   # ── Gate 1: Pre-release checklist ────────────────────────────────────
   checklist:
     name: Pre-release checklist
+    # Floating tags (v2, v2.5, ...) only move existing release pointers —
+    # they must never cut a release. The checklist detects the floater and
+    # every downstream job gates on its output below (neutral skip, not red).
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
@@ -22,6 +25,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       sha: ${{ steps.meta.outputs.sha }}
+      floater: ${{ steps.meta.outputs.floater }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -32,9 +36,15 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Floating tag $TAG moves a release pointer; no release will be cut"
+            echo "floater=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "floater=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -45,14 +55,14 @@ jobs:
           pip install --require-hashes -r requirements-test.txt
 
       - name: "Check: canonical release checklist"
-        run: python scripts/check_release.py
+        run: python scripts/check_release.py "${{ steps.meta.outputs.version }}"
 
       - name: "Check: version string matches tag"
         run: |
           TAG_VERSION="${{ steps.meta.outputs.version }}"
           CODE_VERSION=$(python -c "from safeai.version import SAFEAI_VERSION; print(SAFEAI_VERSION)")
-          if [ "$TAG_VERSION" = "2" ]; then
-            echo "Floating tag v2 — skipping version-match check"
+          if [[ "$TAG_VERSION" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Floating tag v$TAG_VERSION — skipping version-match check"
           elif [ "$TAG_VERSION" != "$CODE_VERSION" ]; then
             echo "::error::Tag version ($TAG_VERSION) != code version ($CODE_VERSION)"
             exit 1
@@ -232,16 +242,20 @@ jobs:
       - name: "Check: CHANGELOG has entry for this version"
         run: |
           VERSION="${{ steps.meta.outputs.version }}"
-          if ! grep -q "\[$VERSION\]" CHANGELOG.md; then
+          if [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Floating tag v$VERSION — skipping CHANGELOG check"
+          elif ! grep -q "\[$VERSION\]" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no entry for v$VERSION"
             exit 1
+          else
+            echo "CHANGELOG entry found for v$VERSION"
           fi
-          echo "CHANGELOG entry found for v$VERSION"
 
   # ── Gate 2: Build ────────────────────────────────────────────────────
   build:
     name: Build package
     needs: checklist
+    if: needs.checklist.outputs.floater != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -251,7 +265,7 @@ jobs:
           ref: ${{ needs.checklist.outputs.sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -267,7 +281,7 @@ jobs:
           echo "Package metadata valid"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
@@ -277,17 +291,20 @@ jobs:
   attest:
     name: Generate artifacts
     needs: [checklist, build]
+    if: needs.checklist.outputs.floater != 'true'
     runs-on: ubuntu-latest
     permissions:
+      # Least privilege: this job writes the SBOM and checksums locally and
+      # uploads artifacts — it mints no OIDC tokens (Sigstore attestation
+      # lives in the sign job, which keeps id-token: write).
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.checklist.outputs.sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -297,35 +314,13 @@ jobs:
           pip install --no-deps -e .
 
       - name: Download build artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
       - name: Generate SBOM
         run: python scripts/generate_release_artifacts.py ${{ needs.checklist.outputs.version }}
-
-      - name: Generate SLSA provenance
-        run: |
-          TAG="${{ needs.checklist.outputs.version }}"
-          SHA="${{ needs.checklist.outputs.sha }}"
-          cat > "dist/safeai-${TAG}-slsa-provenance.json" << PROV
-          {
-            "_type": "https://in-toto.io/Statement/v1",
-            "subject": [{"name": "safeai-${TAG}.tar.gz", "digest": {"sha1": "${SHA}"}}],
-            "predicateType": "https://slsa.dev/provenance/v1",
-            "predicate": {
-              "buildType": "https://github.com/ikaruscareer/SafeAI/.github/workflows/release.yml",
-              "externalParameters": {
-                "source": {"uri": "git+https://github.com/ikaruscareer/SafeAI@${SHA}", "digest": {"sha1": "${SHA}"}}
-              },
-              "metadata": {
-                "buildInvocationId": "${{ github.run_id }}",
-                "completeness": {"parameters": true, "environment": false, "materials": false}
-              }
-            }
-          }
-          PROV
 
       - name: Generate SHA-256 checksums
         run: |
@@ -339,19 +334,19 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload attestations
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: attestations
           path: |
             release-artifacts/safeai-${{ needs.checklist.outputs.version }}-sbom.spdx.json
             dist/SHA256SUMS
-            dist/safeai-${{ needs.checklist.outputs.version }}-slsa-provenance.json
           retention-days: 5
 
   # ── Gate 4: Sign + Attest ────────────────────────────────────────────
   sign:
     name: Sigstore-sign artifacts
     needs: [checklist, attest]
+    if: needs.checklist.outputs.floater != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -363,23 +358,24 @@ jobs:
           ref: ${{ needs.checklist.outputs.sha }}
 
       - name: Download build artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
 
       - name: Download attestations
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: attestations
           path: attestations/
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Attest build provenance (Sigstore)
+        id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -387,7 +383,7 @@ jobs:
             dist/*.tar.gz
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           # Pinned explicitly: the installer's own default (v3.0.6) fails its
           # version validation and falls back to building cosign from HEAD,
@@ -426,7 +422,12 @@ jobs:
           cp dist/*.whl dist/*.tar.gz signed/
           cp dist/*.sig dist/*.pem signed/
           cp attestations/dist/SHA256SUMS signed/
-          cp "attestations/dist/safeai-${VER}-slsa-provenance.json" signed/
+          # The signed Sigstore bundle of the build-provenance attestation
+          # above, so the provenance can be verified from the release
+          # assets alone (gh attestation verify --bundle). It replaces a
+          # hand-written, unsigned statement that no verifier could check.
+          cp "${{ steps.provenance.outputs.bundle-path }}" \
+            "signed/safeai-${VER}-provenance.sigstore.json"
           cp "attestations/release-artifacts/safeai-${VER}-sbom.spdx.json" signed/
           echo "Release assets:"
           ls -la signed/
@@ -437,7 +438,7 @@ jobs:
             "${{ needs.checklist.outputs.version }}"
 
       - name: Upload signed artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed
           path: signed/
@@ -447,6 +448,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [checklist, sign]
+    if: needs.checklist.outputs.floater != 'true'
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -454,39 +456,41 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Promote the verified bits: publish consumes the signed artifact
+      # from the sign job (needs: [checklist, sign] above) instead of
+      # rebuilding, so PyPI ships exactly what Cosign verified. The tag
+      # binding holds because the build job pins needs.checklist.outputs.sha.
+      - name: Download signed artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ needs.checklist.outputs.sha }}
+          name: signed
+          path: signed/
 
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-
-      - name: Install build tools
-        run: pip install --require-hashes -r requirements-build.txt
-
-      - name: Build package (pinned to release SHA)
+      # PyPI accepts only wheels/sdists: stage the distributions without
+      # the .sig/.pem/SHA256SUMS/SBOM/provenance sidecars that share the
+      # signed/ directory (Twine rejects those filenames).
+      - name: Stage PyPI distributions
         run: |
-          echo "Building from SHA: ${{ needs.checklist.outputs.sha }}"
-          git checkout ${{ needs.checklist.outputs.sha }}
-          python -m build
+          mkdir -p pypi
+          cp signed/*.whl signed/*.tar.gz pypi/
+          ls -la pypi/
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
-          packages-dir: dist/
+          packages-dir: pypi/
 
   # ── Gate 6: Upload to GitHub Release ─────────────────────────────────
   release:
     name: Upload to GitHub Release
     needs: [checklist, sign, publish]
+    if: needs.checklist.outputs.floater != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download signed artifacts
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signed
           path: signed/

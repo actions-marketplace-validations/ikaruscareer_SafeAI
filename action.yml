@@ -1,7 +1,7 @@
 name: 'SafeAI Static Analysis'
 description: >-
   Scan AI-agent code for capabilities, risks, and policy violations.
-author: 'IkarusCareer'
+author: 'Ikarus AI Labs'
 branding:
   icon: 'shield'
   color: 'purple'
@@ -60,9 +60,11 @@ inputs:
     default: ''
   unknown-authority:
     description: >-
-      How to govern unattributable (UNKNOWN) tool authority when the policy
-      file sets no authority.unknown (--unknown-authority): pass, review, or
-      block. Optional; explicit policy file setting always wins.
+      How to govern unattributable (UNKNOWN) tool authority, and new or
+      wider authority that belongs to no named tool, when the policy file
+      sets no authority.unknown (--unknown-authority): pass, review, or
+      block. Optional; explicit policy file setting always wins. block
+      requires baseline.
     required: false
     default: ''
   no-registry:
@@ -101,6 +103,24 @@ inputs:
     required: false
     default: 'false'
 
+  agent-routes:
+    description: >-
+      Also write SafeAI's agent dependency routes document
+      (safeai.agent-dependency-routes v0.1, for OpenPulse's
+      `agent-routes` input) to this path, relative to the repository root.
+      Pull requests only. Check out the pull request's head commit
+      (actions/checkout `ref: github.event.pull_request.head.sha`) with
+      the base commit present (`fetch-depth: 0`). Empty: off.
+      docs/exports/agent-dependency-routes.md.
+    required: false
+    default: ''
+  base-sha:
+    description: >-
+      Base commit of the pull request for agent-routes (default: the
+      pull_request event's base SHA).
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+
 outputs:
   sarif-path:
     description: 'Absolute path to the generated SARIF file (empty if none).'
@@ -111,6 +131,9 @@ outputs:
   safeai-version:
     description: 'Installed SafeAI version (empty if unknown).'
     value: ${{ steps.safeai.outputs.safeai-version }}
+  agent-routes-path:
+    description: 'Absolute path to the agent routes document (empty if none).'
+    value: ${{ steps.safeai.outputs.agent-routes-path }}
 
 runs:
   using: 'composite'
@@ -155,5 +178,8 @@ runs:
         INPUT_SCORECARD_SUMMARY: ${{ inputs.scorecard-summary }}
         INPUT_SCORECARD_FAIL_UNDER: ${{ inputs.scorecard-fail-under }}
         INPUT_PR_COMMENT_POST: ${{ inputs.pr-comment-post }}
+        INPUT_AGENT_ROUTES: ${{ inputs.agent-routes }}
+        INPUT_BASE_SHA: ${{ inputs.base-sha }}
+        SAFEAI_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |-
           "$SAFEAI_PY" "${{ github.action_path }}/scripts/safeai-action.py"

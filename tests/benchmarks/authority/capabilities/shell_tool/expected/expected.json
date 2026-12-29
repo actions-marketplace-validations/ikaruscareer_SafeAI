@@ -1,0 +1,109 @@
+{
+  "case": "capabilities/shell_tool",
+  "notes": "Shell execution in the deploy tool's body, attributed to tool:deploy.",
+  "agents": [
+    {
+      "framework": "langchain",
+      "name": "initialize_agent"
+    }
+  ],
+  "tools": [
+    {
+      "tool_key": "tool:deploy",
+      "capabilities": [
+        {
+          "name": "shell_execution",
+          "access_mode": "execute"
+        }
+      ]
+    },
+    {
+      "tool_key": "unknown:unattributed",
+      "capabilities": [
+        {
+          "name": "multi_agent_or_delegation",
+          "access_mode": "read"
+        },
+        {
+          "name": "planner_chain",
+          "access_mode": "read"
+        }
+      ]
+    }
+  ],
+  "must_fire": [
+    "CAP_shell",
+    "CAP_subprocess_shell",
+    "TOOL_SHELL_ACCESS"
+  ],
+  "must_not_fire": [],
+  "evidence_refs": [
+    "agent.py"
+  ],
+  "uncertainty": [
+    {
+      "kind": "inferred",
+      "match": "multi_agent_or_delegation"
+    }
+  ],
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-11-09 by the project owner on review of the case input (docs/benchmarks/authority/REVIEW_TOOL_BODIES.md): Shell execution in the deploy tool's body, attributed to tool:deploy.",
+    "derivation": "independent_annotation"
+  },
+  "canonical": {
+    "agents": [
+      {
+        "id": "langchain:initialize_agent",
+        "framework": "langchain",
+        "name": "initialize_agent"
+      }
+    ],
+    "tools": [
+      {
+        "id": "deploy",
+        "name": "deploy",
+        "kind": "tool",
+        "attributable": true
+      }
+    ],
+    "capabilities": [
+      {
+        "tool": null,
+        "capability": "multi_agent_or_delegation",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": null,
+        "capability": "planner_chain",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": "deploy",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "attribution": "attributed"
+      }
+    ],
+    "unknown_expectations": [
+      {
+        "area": "inferred",
+        "expected": "INFERRED",
+        "match": "multi_agent_or_delegation"
+      }
+    ],
+    "relationships": [
+      {
+        "type": "tool_has_capability",
+        "tool": "deploy",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "resolvable": true
+      }
+    ]
+  }
+}

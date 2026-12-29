@@ -7,6 +7,7 @@
 | 3.11 | Supported | Yes |
 | 3.12 | Supported | Yes |
 | 3.13 | Supported | Yes |
+| 3.14 | Supported | Yes |
 | 3.10 | Not supported | No (`requires-python >= 3.11`) |
 
 ## Platforms
@@ -32,13 +33,16 @@
 | LangChain | `langchain` | LangChain framework | Python imports |
 | LangGraph | `langgraph` | LangGraph framework | Python imports |
 | LlamaIndex | `llamaindex` | LlamaIndex framework | Python imports |
-| Mastra | `mastra` | Mastra framework | Python imports |
+| Mastra | `mastra` | Mastra framework | Python files only; TypeScript projects are not detected |
+| MCP Server (Python) | `mcp_server` | `mcp.server` / `fastmcp` servers and tools | Python imports |
 | Microsoft Agent | `microsoft_agent_framework` | Microsoft Agent Framework | Python imports |
 | n8n | `n8n` | n8n workflow | JSON workflow files |
 | OpenAI Agents | `openai_agents` | OpenAI Agents SDK | Python imports |
 | OpenClaw | `openclaw` | OpenClaw config | `.openclaw/*.json`, `.openclaw/*.yaml`, `.openclaw.yaml` |
+| Pydantic AI | `pydantic_ai` | Pydantic AI agents and tools | Python imports |
 | GitHub Copilot | `copilot` | Copilot instructions | `.github/copilot-instructions.md`, `.copilot/instructions.md`, `.copilot/*.yml` |
 | Semantic Kernel | `semantic_kernel` | Semantic Kernel | Python imports |
+| smolagents | `smolagents` | Hugging Face smolagents | Python imports |
 | Windsurf | `windsurf` | Windsurf IDE config | `.windsurfrules` |
 
 ## Output Formats
@@ -65,7 +69,7 @@
 ## GitHub Action
 
 ```yaml
-- uses: ikaruscareer/SafeAI@v2
+- uses: IkarusAILabs/SafeAI@v2.21.0   # pin a release tag or commit SHA
   with:
     path: .
     fail-on: critical
@@ -111,26 +115,28 @@
 
 | Category | Rules | Description |
 |----------|-------|-------------|
-| `CAP_*` | 19 | Capability detection |
+| `CAP_*` | 22 | Capability detection |
 | `CC_*` | 10 | Claude Code specific |
 | `DATA_*` | 1 | Data classification |
 | `DATAFLOW_*` | 6 | Data-flow tracking |
 | `DEP_*` | 2 | Dependency correlation |
 | `ENV_*` | 1 | Environment analysis |
 | `GOV_*` | 10 | Governance controls |
+| `IAC_*` | 4 | Repository IaC identities and grants |
 | `MCP_*` | 4 | MCP configuration |
 | `MODEL_*` | 3 | Model configuration |
 | `PROMPT_*` | 4 | Prompt injection detection |
 | `PROMPT_FILE_*` | 4 | Prompt file scanning |
 | `SKILL_*` | 5 | Skill analysis |
+| `SOD_*` | 1 | Separation of duties |
 | `TOOL_*` | 6 | Tool analysis |
 | `WORKFLOW_*` | 4 | Workflow analysis |
 
 ## Links
 
-- [README](./README.md)
-- [Release Notes](./RELEASE_NOTES.md)
-- [Upgrade Guide](./UPGRADE.md)
-- [Release Channels](./RELEASE_CHANNELS.md)
-- [Security Policy](./SECURITY.md)
+- [README](../../README.md)
+- [Release Notes](../release/RELEASE_NOTES.md)
+- [Upgrade Guide](../release/UPGRADE.md)
+- [Release Channels](../release/RELEASE_CHANNELS.md)
+- [Security Policy](../../SECURITY.md)
 - [Known Limitations](./LIMITATIONS.md)

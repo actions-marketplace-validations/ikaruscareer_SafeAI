@@ -28,19 +28,23 @@ we deliberately do not overclaim coverage.
 |-----------|-----------------|----------------|---------------------|---------------|----------|
 | LangGraph | AST + regex | Nodes, edges, tools, models, memory | Shell, filesystem, memory, planner | Partial | Partial |
 | CrewAI | AST + regex | Agents, tasks, tools, models, memory | Shell, memory, delegations | Partial | Partial |
+| AutoGen | AST + regex fallback | Agents, registered tools, models | External APIs, shell, filesystem | Minimal | Experimental |
 | LangChain | AST + metadata + regex | Agents, chains, tools, memory, models | Shell, memory, planner | Partial | Partial |
 | Semantic Kernel | AST + metadata + regex | Workflows, plugins, memory, models, skills | Shell, memory, planner | Partial | Partial |
+| smolagents | AST + imports | Agents (`CodeAgent`, `ToolCallingAgent`, `MultiStepAgent`), `@tool` / `Tool` tools, models | Code execution (Shell), browser, external APIs | Minimal | Experimental |
 | OpenAI Agents SDK | AST + metadata + regex | Agents, tools, handoffs, MCP | Multi-agent, delegation, MCP | Partial | Partial |
+| Pydantic AI | AST imports (`pydantic_ai*`) | Agents (`Agent`), models, tools (`@agent.tool`, `@agent.tool_plain`, `tools=[...]`, `Tool`, `FunctionToolset`) | External APIs, shell, filesystem, HTTP (via tool bodies) | Minimal | Experimental |
 | Microsoft Agent Framework | AST + config + deps + regex | Agents, workflows, tools, memory, models | Cloud, memory | Minimal | Experimental |
 | Azure AI Foundry | Configuration | Tools, models from YAML | Cloud | Minimal | Experimental |
-| Bedrock Agent | Configuration | Tools from JSON | (minimal) | Minimal | Experimental |
+| Bedrock Agent | JSON agent definitions (Bedrock API keys, `AWS::Bedrock::Agent` in CloudFormation JSON, or an `actions` list in a config named for Bedrock) | Agent names; tools from `actions` and action groups | (minimal) | Minimal | Experimental |
 | Claude Code | CLAUDE.md + .claude config (deep) | Settings, permissions, MCP config, slash commands, subagents, hooks | Shell, filesystem, MCP, delegation | Partial | Partial |
 | Google ADK | AST + imports | Agents, workflows, tools, models | External APIs | Minimal | Experimental |
-| Mastra | AST + imports | Agents, workflows, tools, models | Multi-agent, RAG, external APIs | Minimal | Experimental |
+| Mastra | AST + imports, `.py` files only: TypeScript, the language Mastra is written for, is not read | Agents, workflows, tools, models (Python only) | Multi-agent, RAG, external APIs | Minimal | Experimental |
+| MCP Server (Python) | AST imports (`mcp.server*`, `fastmcp*`) | Servers (`FastMCP`, `Server`), tools (`@mcp.tool`, `add_tool`, `Tool.from_function`, `@server.call_tool`) | Shell, filesystem, HTTP (via tool bodies) | Minimal | Experimental |
 | Haystack | AST + imports | Pipelines, agents, tools, generators | RAG, external APIs, browser | Minimal | Experimental |
 | LlamaIndex | AST + imports | Agents, tools, indexes, models | RAG, databases, external APIs | Minimal | Experimental |
 | Dify | YAML/JSON + references | Workflows, agents, tools, models | Shell, databases, external APIs | Minimal | Experimental |
-| n8n | Workflow JSON + references | Workflows, nodes, connections | Shell, databases, email, external APIs | Minimal | Experimental |
+| n8n | Workflow JSON (n8n node types) + Python references outside comments | Workflows, nodes, connections | Shell, databases, email, external APIs | Minimal | Experimental |
 | Cursor (.cursorrules) | Filename + JSON/YAML/free text | Declared tools, model | Shell, filesystem, external APIs, databases | Minimal | Experimental |
 | Windsurf (.windsurfrules) | Filename + JSON/YAML/free text | Declared tools, model | Shell, filesystem, external APIs, databases | Minimal | Experimental |
 | OpenClaw config | Filename + JSON/YAML/free text | Declared tools, model, MCP servers | Shell, filesystem, external APIs, databases, MCP | Minimal | Experimental |
@@ -164,14 +168,25 @@ Detection evidence recorded on a successful parse: `imports:autogen`, `ast:calls
 | Artifact | Detection | Confidence | Description |
 |----------|-----------|-----------|-------------|
 | Agents | AST `AssistantAgent()`, `UserProxyAgent()` | 0.85 | AutoGen agent definitions |
-| Tools | AST `register_for_llm()`, `register_function()` | 0.80 | Tool registrations |
+| Tools | AST `register_for_llm()`, `register_function()`; functions passed as `AssistantAgent(tools=[...])`, `FunctionTool(f)`, `register_function(f, ...)` or decorated with `register_for_llm` / `register_for_execution` | 0.80 | Tool registrations |
 | Models | AST calls whose names include `openai`, `azure`, `bedrock`, or `anthropic` | 0.80 | LLM provider references |
 
 ### Capabilities Discovered
 
 - **External APIs** — model constructor calls matching OpenAI, Azure, Bedrock, or Anthropic (`confidence=0.8`)
 - **Shell** — resolved call names containing `subprocess`, `os.system`, or `popen` (`confidence=0.9`)
-- **Filesystem** — resolved call names containing `open`, `pathlib`, `os.remove`, or `os.write` (`confidence=0.85`)
+- **Filesystem** — calls to `open` itself (`open`, `io.open`) or names containing `pathlib`, `os.remove`, or `os.write` (`confidence=0.85`). `OpenAI…` and `urlopen` are not file access.
+- **HTTP** — in a file that registers a tool, `requests`, `httpx`, `aiohttp` and `urlopen` calls inside functions (`confidence=0.85`)
+
+In a file that registers a tool, shell, file and HTTP calls inside
+functions carry an access mode taken from the call (`open(p, "w")` and
+`requests.post` are `write`).
+
+**Tool attribution.** A capability is attributed to a tool when the call
+that confers it is in the body of a function the same file registers as
+a tool (any of the forms under *Tools*). Calls at module level, and
+calls in a helper that a tool calls, stay unattributed: SafeAI does not
+follow calls between functions.
 
 The adapter does not emit first-class Multi-Agent or Delegation capabilities. `GroupChat` / `GroupChatManager`, `code_execution_config`, and AutoGen 0.4+ `autogen-agentchat` APIs are not extracted as dedicated artifacts.
 
@@ -461,7 +476,10 @@ SafeAI detects:
 **Priority:** Configuration (YAML/JSON) → dependencies
 
 - **File extension:** `.yaml`, `.yml` files
-- **Content:** `azure` keyword in YAML/JSON content
+- **Content:** `azure` keyword, in a YAML mapping with a top-level
+  `tools`, `actions` or `instructions` key (the shape of an agent
+  definition). CI pipelines, GitHub workflows and lockfiles that only
+  mention Azure are not reported.
 - **Dependencies:** `azure-ai-projects`, `azure-ai-agents` in manifest files
 
 ### Artifacts Discovered
@@ -527,12 +545,11 @@ the community and cover the most common patterns for each framework.
 | Cursor (.cursorrules) | `tests/test_cursorrules_framework.py` | `tests/fixtures/cursorrules/representative/.cursorrules` | JSON/YAML/free-text config parsing, tool/model extraction, capability scanning, unrestricted grants, MCP references |
 | OpenClaw config | `tests/test_config_adapters.py` | `tests/fixtures/openclaw/representative/.openclaw/config.json` | Path detection, JSON/YAML/free-text parsing, tools, models, capabilities, and MCP servers |
 | GitHub Copilot instructions | `tests/test_config_adapters.py` | `tests/fixtures/copilot/representative/.github/copilot-instructions.md` | Markdown/frontmatter/YAML parsing, tool grants, capability scanning, and MCP references |
+| Pydantic AI | `tests/test_pydantic_ai_framework.py` | `tests/fixtures/pydantic_ai/representative/agent.py` | `pydantic_ai` agent/model/tool detection (`@agent.tool`, `@agent.tool_plain`, `tools=[...]`, `Tool`, `FunctionToolset`) and tool-body capability attribution |
+| MCP Server (Python) | `tests/test_mcp_server_framework.py` | `tests/fixtures/mcp_server/representative/server.py` | `mcp.server.fastmcp`, `fastmcp`, and `mcp.server.lowlevel` server/tool detection and tool-body capability attribution |
 
-Thanks to @adnqcr7-code for framework detection tests (PRs #59, #61, #62, #63),
-to @i-safonoff for the .cursorrules adapter (PR #113),
-and to @YaoSong808 for the OpenClaw and GitHub Copilot config-file adapters (PR #159),
-to @Teachmeplaycode for benchmark corpus expansion (PR #174),
-and to @nikitajos7 for policy profile display in reports (PR #175).
+Thanks to @adnqcr7-code for framework detection tests (PRs #59, #61, #62, #63)
+and to @i-safonoff for the .cursorrules adapter (PR #113).
 
 ---
 
@@ -559,8 +576,9 @@ and to @nikitajos7 for policy profile display in reports (PR #175).
    - Capability keywords in comments or documentation may generate findings
 
 5. **JavaScript/TypeScript support**
-   - Limited to `package.json` dependency detection
+   - Limited to `package.json` dependency detection and a review-only list of agent tools (name, file and line, not what they can do)
    - No AST-level analysis for non-Python languages
+   - Unread source files are counted; when they outnumber the Python files read, the analysis is `incomplete`
 
 6. **No version-aware framework detection**
    - Framework version is not extracted or compared against known vulnerability databases

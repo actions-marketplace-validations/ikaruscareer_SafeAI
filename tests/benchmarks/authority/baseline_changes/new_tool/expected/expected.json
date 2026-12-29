@@ -1,0 +1,131 @@
+{
+  "case": "baseline_changes/new_tool",
+  "notes": "A new shell-capable tool appears. The surface names it (tool:diagnose), and the findings channel fires new shell rules. A new shell tool is an authority escalation.",
+  "agents": [
+    {
+      "framework": "langchain",
+      "name": "initialize_agent"
+    }
+  ],
+  "tools": [
+    {
+      "tool_key": "tool:diagnose",
+      "capabilities": [
+        {
+          "name": "shell_execution",
+          "access_mode": "execute"
+        }
+      ]
+    },
+    {
+      "tool_key": "unknown:unattributed",
+      "capabilities": [
+        {
+          "name": "multi_agent_or_delegation",
+          "access_mode": "read"
+        },
+        {
+          "name": "planner_chain",
+          "access_mode": "read"
+        }
+      ]
+    }
+  ],
+  "changes": [
+    {
+      "tool": "tool:diagnose (agent.py)",
+      "status": "new",
+      "materiality": "AUTHORITY_ESCALATION",
+      "channels": [
+        "findings"
+      ],
+      "new_findings": [
+        "CAP_shell",
+        "TOOL_SHELL_ACCESS"
+      ]
+    }
+  ],
+  "must_fire": [],
+  "must_not_fire": [],
+  "evidence_refs": [
+    "agent.py"
+  ],
+  "uncertainty": [
+    {
+      "kind": "inferred",
+      "match": "multi_agent_or_delegation"
+    }
+  ],
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-11-09 by the project owner on review of the case input (docs/benchmarks/authority/REVIEW_TOOL_BODIES.md): A new shell-capable tool appears. The surface names it (tool:diagnose), and the findings channel fires new shell rules. A new shell tool is an authority escalation.",
+    "derivation": "independent_annotation"
+  },
+  "canonical": {
+    "agents": [
+      {
+        "id": "langchain:initialize_agent",
+        "framework": "langchain",
+        "name": "initialize_agent"
+      }
+    ],
+    "tools": [
+      {
+        "id": "diagnose",
+        "name": "diagnose",
+        "kind": "tool",
+        "attributable": true
+      }
+    ],
+    "capabilities": [
+      {
+        "tool": null,
+        "capability": "multi_agent_or_delegation",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": null,
+        "capability": "planner_chain",
+        "access_mode": "read",
+        "attribution": "unresolved"
+      },
+      {
+        "tool": "diagnose",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "attribution": "attributed"
+      }
+    ],
+    "changes": [
+      {
+        "subject": "tool:diagnose (agent.py)",
+        "kind": "AUTHORITY_ESCALATION",
+        "status": "new",
+        "domain": "tool-surface",
+        "evidence": [
+          "agent.py"
+        ],
+        "surface_expected": true
+      }
+    ],
+    "unknown_expectations": [
+      {
+        "area": "inferred",
+        "expected": "INFERRED",
+        "match": "multi_agent_or_delegation"
+      }
+    ],
+    "relationships": [
+      {
+        "type": "tool_has_capability",
+        "tool": "diagnose",
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "resolvable": true
+      }
+    ]
+  }
+}

@@ -31,9 +31,14 @@ from safeai.analysis.components import extract_components
 from safeai.analysis.import_graph import build_import_graph, module_name_from_path
 from safeai.analysis.project_graph import build_project_graph
 from safeai.analysis.semantic import build_semantic_document
+from safeai.analysis.tool_bodies import attach_tool_bodies
 from safeai.analysis.tool_surface import build_tool_surface
+from safeai.engine.script_tools import find_script_tools
+from safeai.engine.unread_source import unread_source_type
+from safeai.engine.unrecognised_tools import find_unrecognised_tool_calls
 from safeai.frameworks import discover_parsers
-from safeai.kya.assurance import build_assurance_boundary
+from safeai.kya.assurance import build_analysis_completeness, build_assurance_boundary
+from safeai.kya.util import redact_document
 from safeai.rules.loader import load_rules
 from safeai.scoring.engine import score_report
 from safeai.severity import SEVERITIES
@@ -116,13 +121,20 @@ def _is_canonical_manifest_path(path, root):
     return rel.replace("\\", "/") in _EXCLUDED_FILES
 
 
-def collect_files(root, skipped=None, excluded_paths=None):
+def collect_files(root, skipped=None, excluded_paths=None, unread_source=None,
+                  unread_paths=None):
     """Collect scannable files, pruning excluded directories and oversized files.
 
     ``skipped`` is an optional dict that accumulates ``reason -> count`` for
     files the walk declined to read. It feeds the assurance boundary, which
     has to state honestly what the scan did not look at. Passing nothing
     keeps the historical single-return behaviour.
+
+    ``unread_source`` is an optional dict that accumulates ``extension ->
+    count`` for the skipped files that are source code SafeAI cannot
+    analyse (see :mod:`safeai.engine.unread_source`). ``unread_paths`` is an
+    optional list that receives the same files, relative to ``root`` with
+    ``/`` separators.
     """
     files = []
     counters = skipped if skipped is not None else {}
@@ -159,6 +171,12 @@ def collect_files(root, skipped=None, excluded_paths=None):
             ):
                 extension = os.path.splitext(f)[1].lower() or "(no extension)"
                 note(f"unsupported file type {extension}")
+                relative = os.path.relpath(full, root).replace(os.sep, "/")
+                source_type = unread_source_type(relative)
+                if unread_source is not None and source_type:
+                    unread_source[source_type] = unread_source.get(source_type, 0) + 1
+                if unread_paths is not None and source_type:
+                    unread_paths.append(relative)
                 continue
             try:
                 if os.path.getsize(full) > MAX_FILE_BYTES:
@@ -267,6 +285,8 @@ class ScanOrchestrator:
         self.mcp_ide_scopes = mcp_ide_scopes
 
         self.skipped_files = {}
+        self.unread_source = {}
+        self.unread_paths = []
         self.files = []
         self.rules = []
         self.dependencies = set()
@@ -290,6 +310,9 @@ class ScanOrchestrator:
         self.mcp_capabilities = []
         self.env_inventory = []
         self.dependency_correlation = None
+        self.iac_graph = None
+        self.iac_meta = None
+        self.iac_correlation = None
         self.counts = {}
         self.trust_score = {}
         self.project_graph = {}
@@ -298,7 +321,8 @@ class ScanOrchestrator:
     def prepare(self):
         """Stage 1: resolve the root, collect files, load rules/deps/parsers."""
         self.files = collect_files(
-            self.directory, skipped=self.skipped_files, excluded_paths=self.excluded_paths
+            self.directory, skipped=self.skipped_files, excluded_paths=self.excluded_paths,
+            unread_source=self.unread_source, unread_paths=self.unread_paths,
         )
         logger.info("Collected %d scannable files in %s", len(self.files), self.directory)
         self.rules, _ = load_rules(self.rules_dir, scan_root=self.directory)
@@ -312,7 +336,17 @@ class ScanOrchestrator:
                 with open(path, "r", encoding="utf-8") as f:
                     content = f.read()
             except Exception as exc:
+                # A file that cannot be read is not analysed. Recorded, not
+                # only logged, so the report can say the scan was partial
+                # (G-2). The exception type is kept and its message dropped:
+                # an OS error message carries the absolute path.
                 logger.debug("Failed to read %s: %s", path, exc)
+                self.diagnostics.append({
+                    "file": path,
+                    "stage": "source_read",
+                    "kind": "read_error",
+                    "error": type(exc).__name__,
+                })
                 continue
 
             self.file_cache[path] = content
@@ -371,35 +405,53 @@ class ScanOrchestrator:
         for path in self.files:
             content = self.file_cache.get(path, "")
             for parser in self.parsers:
-                if parser.detect(path, content, scan_ctx=self.scan_ctx):
-                    parsed = parser.parse(path, content, scan_ctx=self.scan_ctx)
-                    if parsed is None:
-                        continue
-                    framework = parsed.get("framework")
-                    if not framework:
-                        continue
-                    self.agent_models.append({
+                # One parser failing on one file must not abort the scan; it
+                # is reported as a diagnostic, like a component extractor.
+                try:
+                    parsed = (parser.parse(path, content, scan_ctx=self.scan_ctx)
+                              if parser.detect(path, content, scan_ctx=self.scan_ctx)
+                              else None)
+                    if (parsed and parsed.get("framework") and path.endswith(".py")
+                            and getattr(parser, "attributes_tool_bodies", False)):
+                        attach_tool_bodies(parsed, path, content, parsed["framework"],
+                                           as_names=getattr(parser, "tool_entries_are_names", False))
+                except Exception as exc:
+                    self.diagnostics.append({
                         "file": path,
-                        "framework": framework,
-                        "data": parsed,
+                        "stage": "framework_parsing",
+                        "kind": "parse_error",
+                        "parser": getattr(parser, "name", type(parser).__name__),
+                        "error": f"{type(exc).__name__}: {exc}",
                     })
-                    self.parser_results_by_file.setdefault(path, []).append(parsed)
-                    self.parse_provenance.append({
-                        "file": path,
-                        "framework": framework,
-                        "confidence": parsed.get("parser_confidence", 0.65),
-                        "source": parsed.get("discovery_method", "regex"),
-                        "evidence": parsed.get("detection_evidence", []),
-                    })
-                    if framework and framework not in self.detected_frameworks:
-                        self.detected_frameworks.append(framework)
-                    self.framework_methods.setdefault(framework, set()).add(
-                        parsed.get("discovery_method", "regex")
-                    )
+                    continue
+                if parsed is None:
+                    continue
+                framework = parsed.get("framework")
+                if not framework:
+                    continue
+                self.agent_models.append({
+                    "file": path,
+                    "framework": framework,
+                    "data": parsed,
+                })
+                self.parser_results_by_file.setdefault(path, []).append(parsed)
+                self.parse_provenance.append({
+                    "file": path,
+                    "framework": framework,
+                    "confidence": parsed.get("parser_confidence", 0.65),
+                    "source": parsed.get("discovery_method", "regex"),
+                    "evidence": parsed.get("detection_evidence", []),
+                })
+                if framework and framework not in self.detected_frameworks:
+                    self.detected_frameworks.append(framework)
+                self.framework_methods.setdefault(framework, set()).add(
+                    parsed.get("discovery_method", "regex")
+                )
 
     def extract_components(self):
         """Stage 4: component-level extraction, aggregation, normalization."""
-        self.diagnostics = []
+        self.diagnostics = [d for d in self.diagnostics
+                            if d.get("stage") in ("source_read", "framework_parsing")]
         self.components = extract_components(
             self.files, self.file_cache, self.semantic_docs, diagnostics=self.diagnostics
         )
@@ -466,6 +518,13 @@ class ScanOrchestrator:
                     getattr(analyzer, "name", type(analyzer).__name__),
                     exc,
                 )
+                self.diagnostics.append({
+                    "file": None,
+                    "stage": "analysis",
+                    "kind": "analyzer_error",
+                    "analyzer": getattr(analyzer, "name", type(analyzer).__name__),
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
         self.findings.sort(key=lambda f: (
             str(f.get("file") or ""),
             int(f.get("line") or 0),
@@ -500,11 +559,19 @@ class ScanOrchestrator:
         return self.env_inventory
 
     def _relativize_report(self):
-        # Normalize all paths in the report to be relative to the scanned
-        # root so reports are portable and SARIF consumers (e.g. GitHub
-        # code scanning) can map results back to repository files.
+        # Normalize all finding paths to be relative to the scanned root so
+        # reports are portable and SARIF consumers (e.g. GitHub code
+        # scanning) can map results back to repository files.
         for finding in self.findings:
             finding["file"] = _relativize(finding.get("file"), self.directory)
+
+    def _relativize_sources(self):
+        # The models, assets and components every later stage derives from
+        # are relativized before anything is built from them, so derived
+        # structures (tool surface, component diff, tool-implementation map)
+        # carry repository-relative paths and match the relative paths a
+        # baseline manifest stores. Stages that re-read a file join the
+        # path onto the scan root, which works for relative paths.
         # Relativize inventory source locations (paths only, never values).
         for entry in self.env_inventory:
             for source in entry.get("sources") or []:
@@ -532,6 +599,7 @@ class ScanOrchestrator:
         """
         self._extract_mcp_assets()
         self._extract_env_inventory()
+        self._relativize_sources()
         self.project_graph = build_project_graph(
             self.agent_models, mcp_assets=self.mcp_assets, components=self.components
         )
@@ -551,7 +619,8 @@ class ScanOrchestrator:
             "normalized_capabilities": self.normalized_capabilities,
             "dependencies": sorted(self.dependencies),
             "import_graph": {
-                "modules": self.import_graph.module_to_file,
+                "modules": {module: _relativize(path, self.directory)
+                            for module, path in self.import_graph.module_to_file.items()},
                 "edges": {k: sorted(v) for k, v in self.import_graph.edges.items()},
             },
             "project_graph": self.project_graph,
@@ -596,6 +665,24 @@ class ScanOrchestrator:
 
         self.report["dependency_inventory"] = self.env_inventory
         self.report["dependency_correlation"] = self.dependency_correlation
+        # IaC authority correlation (v2.5): match evidenced IaC grants
+        # against the declared tool surface. Findings are review-only by
+        # construction (ADR-0008) and join the single count/score/
+        # relativize pass like every other correlation. Evidence comes
+        # from collect_iac_evidence(); direct assemble() callers get an
+        # empty graph (no IaC), never an error.
+        from safeai.analysis.iac_correlation import correlate_iac_authority
+
+        graph = dict(self.iac_graph or {})
+        graph["meta"] = self.iac_meta or {}
+        iac_findings, self.iac_correlation = correlate_iac_authority(
+            self.report, graph
+        )
+        if iac_findings:
+            for finding in iac_findings:
+                finding["file"] = _relativize(finding.get("file"), self.directory)
+                self.findings.append(finding)
+        self.report["iac_correlations"] = self.iac_correlation
         # Tool ↔ implementation mapping (CE 1.5): correlate declared tools
         # with their implementations and surface orphan states.
         from safeai.analysis.tool_implementation import map_tool_implementations
@@ -622,6 +709,50 @@ class ScanOrchestrator:
         from safeai.analysis.target_taxonomy import build_target_taxonomy
 
         self.report["target_taxonomy"] = build_target_taxonomy(self.report)
+        # Static delegation graph (v2.10, B2): which agent can hand work to
+        # which. Lane B; feeds Separation of Duties and the delegation change
+        # types in the capability diff.
+        from safeai.analysis.delegation import (
+            attach_tool_capabilities,
+            build_delegation_graph,
+            empty_graph,
+        )
+        from safeai.analysis.sod import (
+            SodCatalogueError,
+            analyze_separation_of_duties,
+            load_org_pairs,
+        )
+
+        try:
+            self.report["delegation_graph"] = build_delegation_graph(
+                self.directory, self.excluded_paths)
+        except Exception:
+            self.report["delegation_graph"] = empty_graph()
+        # v2.15: capabilities detected inside tool functions refine `exceeds`.
+        try:
+            attach_tool_capabilities(self.report["delegation_graph"], self.findings,
+                                     self.directory)
+        except Exception:
+            for node in self.report["delegation_graph"].get("nodes") or []:
+                node.pop("tool_ranges", None)
+        # Separation of Duties (v2.10, B2): one holder able to do both halves
+        # of a conflicting pair. Review-only findings (Lane B).
+        # v2.14: plus the organisation's own pairs from .safeai/config.yml. A
+        # malformed catalogue is reported and skipped, never half-applied.
+        catalogue_notes = []
+        try:
+            org_pairs = load_org_pairs(self.directory)
+        except SodCatalogueError as exc:
+            org_pairs, catalogue_notes = [], [f"{exc}; organisation pairs not checked"]
+        try:
+            sod_findings, self.report["separation_of_duties"] = (
+                analyze_separation_of_duties(self.report, org_pairs))
+        except Exception:
+            sod_findings, self.report["separation_of_duties"] = [], {
+                "lane": "B", "pairs": [], "conflicts": [], "holders_checked": 0}
+        if catalogue_notes:
+            self.report["separation_of_duties"]["notes"] = catalogue_notes
+        self.findings.extend(sod_findings)
         # Single pass: counts, trust score, and relative paths, all over the
         # complete finding set (core + component + correlation).
         # Sort once after all findings are appended.
@@ -636,16 +767,51 @@ class ScanOrchestrator:
         self.report["counts"] = self.counts
         self.report["trust_score"] = self.trust_score
         self._relativize_report()
+        # Tools of a JavaScript or TypeScript agent, for review only: kept out
+        # of the tool surface, findings and scores, which gates compare.
+        script_tools = find_script_tools(self.directory, self.unread_paths)
+        if script_tools is not None:
+            self.report["script_tools"] = script_tools
         # Assurance boundary (v1.4): what this scan did and did not verify.
         # Derived from the run itself, never a fixed disclaimer string.
+        self.report["analysis_completeness"] = build_analysis_completeness(
+            self.report,
+            unread_source=self.unread_source,
+            python_files_read=sum(1 for path in self.file_cache if path.lower().endswith(".py")),
+            unrecognised_tools=find_unrecognised_tool_calls(
+                self.directory, self.semantic_docs, self.report.get("tool_surface")),
+            script_tools=script_tools,
+        )
         self.report["assurance_boundary"] = build_assurance_boundary(self.report)
         if self.baseline_report is not None:
             from safeai.analysis.capability_diff import compute_capability_diff
 
+            # A stored baseline has its secrets masked. Mask both sides, or a
+            # tool with a secret in its name would look new in every scan.
             self.report["capability_diff"] = compute_capability_diff(
-                self.report, self.baseline_report
+                redact_document(self.report), redact_document(self.baseline_report)
             )
         return self.report
+
+    def collect_iac_evidence(self):
+        """Stage 5b: collect IaC authority evidence (v2.5 redesign).
+
+        First-class scan-stage artifact: walks the scan root once for
+        Terraform and Kubernetes sources, extracts the authority graph
+        (identities, grants, bindings, workload refs), and resolves
+        Agent→Identity links from explicit evidence. Respects scan root,
+        exclusions, size caps, and deterministic ordering (see
+        ``safeai.iac``). Never raises: failures yield an empty graph.
+        """
+        from safeai.iac import empty_graph, scan_iac
+
+        try:
+            graph, meta = scan_iac(self.directory, self.excluded_paths)
+        except Exception:
+            graph, meta = empty_graph(), {}
+        self.iac_graph = graph
+        self.iac_meta = meta
+        return graph
 
     def run(self):
         """Execute all stages in order and return the assembled report."""
@@ -654,6 +820,7 @@ class ScanOrchestrator:
         self.parse_frameworks()
         self.extract_components()
         self.analyze()
+        self.collect_iac_evidence()
         return self.assemble()
 
 

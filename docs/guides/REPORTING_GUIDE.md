@@ -40,8 +40,13 @@ safeai scan .
    triage signal, not a verdict.
 2. **Severity breakdown** — `critical` findings need immediate attention;
    `high` findings should be reviewed before merge.
-3. **Finding list** — each line shows severity, file location, and a short
-   message. Start from the top (worst severity) and work down.
+3. **Finding list** — each entry shows severity, file location, and a short
+   message. Entries follow the scan order, not severity.
+   Missing governance controls (`GOV_*`) share one entry per tool, which
+   names every control. Repeated capability findings (`CAP_*`) share one
+   entry per file, which lists every line. The `Review items` line gives
+   both totals. The severity counts, JSON, SARIF, manifest and gates still
+   count every finding; `--all-findings` prints each one.
 4. **Frameworks detected** — confirms SafeAI found your agent framework. If
    none appear, check that your project has Python files with framework
    imports.
@@ -66,22 +71,45 @@ safeai scan . --html report.html
 
 ### What to inspect
 
-1. **Executive Summary** — overall score, finding counts, and risk posture at
+1. **Security Brief** — the 30-second view: risk signal with band,
+   evidence-confidence share, agent/tool/capability counts,
+   escalation and authority-observation counts, unresolved unknowns,
+   and the baseline change line. Risk and evidence confidence are
+   different dimensions: verify high-risk claims on weak evidence.
+2. **Assurance Boundary** — what SafeAI verified and what it could
+   not (now placed before detailed evidence, not after).
+3. **What SafeAI Found** — traced human statements (each cites
+   evidence; nothing inferred beyond the reference).
+4. **Recommended Review Actions** — prioritized cards with reason,
+   evidence, remediation, confidence, limitations, and reviewer
+   questions. Nothing here decides for you.
+5. **Capability Changes** — human-readable new/removed/changed
+   authority since the baseline (per-tool detail follows below).
+6. **Authority Review** — IaC verdicts (`MATCH | EXCESS_AUTHORITY |
+   AUTHORITY_MISMATCH | UNVERIFIED_LINK | UNKNOWN`) with identity,
+   evidence, and resolution. Repository IaC is evidence of declared
+   grants, never proof of deployed permission.
+7. **Evidence Confidence** — legend of the five evidence classes
+   with live counts plus worked Risk/Evidence/Gateability examples.
+8. **Executive Summary** — overall score, finding counts, and risk posture at
    a glance.
-2. **Capability Matrix** — which tools have which capabilities and at what
+9. **Capability Matrix** — which tools have which capabilities and at what
    access level. Look for unexpected `write`, `mutate`, or `execute` access.
-3. **Findings by severity** — expand each severity tier. For each finding:
+10. **Findings** — review items first: missing governance controls grouped
+   per tool, repeated capability findings per file, everything else on its
+   own. Expand **All finding records, with evidence** below the table (also
+   before printing) for every record:
    - **File and line** — where the evidence was found.
    - **Evidence** — the matching source code excerpt.
    - **Remediation** — suggested fix.
    - **Confidence** — `high` (AST-based) vs `medium`/`low` (regex fallback).
      Low-confidence findings may need manual verification.
-4. **Trust Score breakdown** — which of the 7 categories contributed the most
+11. **Trust Score breakdown** — which of the 7 categories contributed the most
    penalty. High Capability risk means dangerous tools; high Governance risk
    means missing controls.
-5. **Assurance Boundary** — what SafeAI verified and what it could not. If
-   files were skipped or access modes were inferred, it says so here.
-6. **Policy Decision** — whether the scan passed, warned, or was blocked by
+12. **Assurance Boundary (detail)** — the full verified-vs-not tables and
+    coverage notes (summary already shown near the top).
+13. **Policy Decision** — whether the scan passed, warned, or was blocked by
    policy rules.
 
 ### How to use it
@@ -132,8 +160,13 @@ The JSON report contains:
 
 - JSON and SARIF are machine-readable contracts. Avoid depending on
   undocumented fields — they may change between versions.
-- The `schema_version` field at the top level indicates the report format
-  version.
+
+### JSON report schema version
+
+JSON scan reports include a top-level `report_schema_version` field.
+
+The current version is `1.0.0`. Additive schema changes increment the
+minor version. Removing or renaming fields increments the major version.
 
 ---
 
@@ -149,13 +182,28 @@ safeai scan . --sarif results.sarif
 ### What to inspect
 
 1. **Results count** — total findings uploaded as code-scanning alerts.
-2. **Rule severities** — maps directly to GitHub's severity labels.
+2. **Rule severities** — GitHub's severity labels come from the rule, see
+   [Severity in GitHub](#severity-in-github).
 3. **`ruleId`** — cross-reference with `RULES_REFERENCE.md` for full
    description.
 4. **`locations[].physicalLocation`** — file and line for code-scanning
    annotations.
 5. **`properties`** — extended data (OWASP category, risk category, evidence,
    remediation) not shown in the default GitHub UI but available via the API.
+
+### Severity in GitHub
+
+| SafeAI severity | Result `level` | Rule `security-severity` | GitHub label |
+| --- | --- | --- | --- |
+| `critical` | `error` | `9.5` | Critical |
+| `high` | `error` | `8.0` | High |
+| `medium` | `warning` | `5.5` | Medium |
+| `low` | `note` | `2.0` | Low |
+| `info` | `note` | none | Note |
+
+One rule can report findings of different severities, but `security-severity`
+belongs to the rule. SafeAI uses the highest severity among that rule's
+findings in the report. The `level` always follows the finding itself.
 
 ### How to use it
 

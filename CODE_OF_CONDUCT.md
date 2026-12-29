@@ -56,8 +56,9 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement via
-[GitHub Private Reporting](https://github.com/ikaruscareer/SafeAI/security/advisories/new).
+reported to the community leaders responsible for enforcement at
+**info@ikaruslabs.net** or via
+[GitHub Private Reporting](https://github.com/IkarusAILabs/SafeAI/security/advisories/new).
 
 All complaints will be reviewed and investigated promptly and fairly.
 

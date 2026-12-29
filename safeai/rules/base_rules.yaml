@@ -8,6 +8,11 @@
   severity: high
   owasp_llm: LLM06
 
+- id: CAP_package_manager
+  description: Package-manager authority (add, upgrade, remove or publish dependencies)
+  severity: medium
+  owasp_llm: LLM03
+
 - id: CAP_code_exec
   description: Code execution capability
   severity: high
@@ -212,6 +217,11 @@
   severity: medium
   owasp_llm: LLM06
 
+- id: CAP_ms_teams
+  description: Microsoft Teams integration capability detected
+  severity: medium
+  owasp_llm: LLM06
+
 - id: CAP_jira
   description: Jira integration capability detected
   severity: low
@@ -239,6 +249,11 @@
 
 - id: CAP_gcp
   description: Google Cloud Platform capability detected
+  severity: medium
+  owasp_llm: LLM06
+
+- id: CAP_other
+  description: Capability without a rule of its own, such as email or a cloud service
   severity: medium
   owasp_llm: LLM06
 
@@ -312,6 +327,29 @@
   description: Declared capability lacks a matching credential/config reference
   severity: low
   owasp_llm: LLM06
+
+- id: IAC_EXCESS_AUTHORITY
+  description: Repository IaC grants authority no declared capability consumes (review-only)
+  severity: medium
+  owasp_llm: LLM06
+
+- id: IAC_AUTHORITY_MISMATCH
+  description: Declared capability has no matching IaC grant in this repository (review-only)
+  severity: low
+
+- id: IAC_UNVERIFIED_LINK
+  description: Declared capability and IaC grant coexist without a static link (review-only)
+  severity: low
+
+- id: SOD_CONFLICTING_AUTHORITY
+  description: One holder can do both halves of a Separation-of-Duties pair (review-only)
+  severity: low
+  owasp_llm: LLM06
+
+- id: IAC_STATIC_CREDENTIAL_WITH_WORKLOAD_IDENTITY
+  description: Workload issued a SPIFFE ID is also handed a static credential (review-only)
+  severity: low
+  owasp_llm: LLM02
 
 - id: TOOL_ORPHAN_DECLARED
   description: Tool declared in configuration but no implementation found

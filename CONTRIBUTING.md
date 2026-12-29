@@ -25,7 +25,7 @@ Our mission: **The lightweight, open-source Static AI Capability & Risk Analyzer
 ## Quick Start for Contributors
 
 ```bash
-git clone https://github.com/ikaruscareer/SafeAI.git
+git clone https://github.com/IkarusAILabs/SafeAI.git
 cd SafeAI
 pip install -e ".[dev]"
 ```
@@ -139,32 +139,30 @@ chore: update dependency versions
 
 ## Getting Help
 
-- Open a [Discussion](https://github.com/ikaruscareer/SafeAI/discussions)
-- Check [GOOD_FIRST_ISSUES.md](./GOOD_FIRST_ISSUES.md) for starter tasks
-- Read [ARCHITECTURE_FOR_CONTRIBUTORS.md](./ARCHITECTURE_FOR_CONTRIBUTORS.md) to understand the codebase
+- Open a [Discussion](https://github.com/IkarusAILabs/SafeAI/discussions)
+- Check [GOOD_FIRST_ISSUES.md](./docs/contributing/GOOD_FIRST_ISSUES.md) for starter tasks
+- Read [ARCHITECTURE_FOR_CONTRIBUTORS.md](./docs/architecture/ARCHITECTURE_FOR_CONTRIBUTORS.md) to understand the codebase
 ---
 
 ## Community Contributors
 
-We are grateful to the following community members for their contributions:
+We are grateful to everyone who contributes to SafeAI.
+
+This list names contributors with three or more merged pull requests. Work by
+other contributors is in the
+[merged pull requests](https://github.com/IkarusAILabs/SafeAI/pulls?q=is%3Apr+is%3Amerged).
 
 | Contributor | Contributions |
 |-------------|---------------|
 | [@i-safonoff](https://github.com/i-safonoff) | `.cursorrules` framework adapter, `rule_coverage_summary()`, RULES_REFERENCE.md, dataflow rule ID casing fix |
-| [@ARAVIND281](https://github.com/ARAVIND281) | Claude Code permission evaluation order fix, interprocedural data-flow tracking |
-| [@Solarthis](https://github.com/Solarthis) | MCP tool description injection detection |
-| [@Aming9303](https://github.com/Aming9303) | `safeai registry components` CLI, `safeai init` command, GitHub Actions workflow example |
+| [@ARAVIND281](https://github.com/ARAVIND281) | Claude Code permission evaluation order fix, interprocedural data-flow tracking, `evidence_type` on every finding, exception scope-escape boundary tests (PRs #110, #111, #114, #220) |
 | [@adnqcr7-code](https://github.com/adnqcr7-code) | Framework detection tests (LangGraph, CrewAI, LlamaIndex, n8n, Claude Code), CI integration docs, SARIF review guidance |
-| [@hadbiaghiles](https://github.com/hadbiaghiles) | AutoGen framework documentation |
-| [@D05TL3](https://github.com/D05TL3) | GitHub Actions scanning example |
-| [@mikemikimike](https://github.com/mikemikimike) | Adapter negative detection tests |
-| [@mah](https://github.com/mahirhir) | Claude Code deep analysis documentation |
-| [@asarakhatun17-lgtm](https://github.com/asarakhatun17-lgtm) | Supported frameworks consistency fix |
-| [@yugaaank](https://github.com/yugaaank) | Capability detectors (Docker, Kubernetes, Redis, S3, GCP, Slack, Jira, browser automation) |
-| [@burakeyler](https://github.com/burakeyler) | `--digest-file` manifest digest sidecar (PR #148) |
-| [@YaoSong808](https://github.com/YaoSong808) | OpenClaw and GitHub Copilot config-file adapters (PR #159) |
-| [@Teachmeplaycode](https://github.com/Teachmeplaycode) | Benchmark corpus expansion, static subprocess precision gap documentation (PR #174) |
-| [@nikitajos7](https://github.com/nikitajos7) | Policy profile display in terminal and HTML reports (PR #175) |
+| [@be-student](https://github.com/be-student) | Portable registry import, MCP tool-pattern golden fixtures, canonical release checklist (PRs #123, #124, #125) |
+| [@tyza66](https://github.com/tyza66) | Authority-gate fail-closed audit: per-side access-mode provenance, diff-gate blind warning covering flag and policy-file gates, diff-dependent gates that fail closed (PRs #257, #258, #260, #335) |
+| [@WintersCoder](https://github.com/WintersCoder) | Package-manager and SPIFFE benchmark assertions: install-to-publish regression check, per-workload identity-state expectations (PR #307) |
+| [@zigma51](https://github.com/zigma51) | `insufficient-evidence` policy outcome for fail-closed gates, six adversarial authority-attribution benchmark fixtures, LangGraph file-access fix, claims ledger extension, FAQ and policy-decision guide (PRs #407, #408, #412, #413, #419, #429) |
+| [@npgamesbazar-sudo](https://github.com/npgamesbazar-sudo) | Issue forms, labels guide matched to the real labels, SARIF upload validated in GitHub code scanning and documented (PRs #471, #472, #474) |
+| [@Alexander683](https://github.com/Alexander683) | Python MCP server and Pydantic AI adapters, `safeai benchmark` failing when nothing matches, output folder checks for the remaining export options (PRs #489, #490, #497, #498, #506) |
 
 Your contributions help make AI safer for everyone. Thank you!
 

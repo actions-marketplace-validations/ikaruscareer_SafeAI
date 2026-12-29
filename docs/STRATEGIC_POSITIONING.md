@@ -15,7 +15,22 @@ certify a system as lawful, secure, or safe.
 - **DISCOVER** — what can the agent access or control?
 - **COMPARE** — what changed from the approved baseline?
 - **GOVERN** — should that change be allowed (`pass | review-required |
-  block | accepted-exception`, with evidence)?
+  block | accepted-exception | insufficient-evidence`, with evidence)?
+
+## Primary use case (2027)
+
+**Change control for AI coding agents.** Organisations rolling out
+coding agents need to know, across every repository, what those agents
+are allowed to do (shell, network, package installs, credentials, MCP
+tools), what each pull request changed in that authority, and who
+approved it. SafeAI answers this at commit time from source and
+configuration, with evidence, and leaves runtime enforcement to runtime
+tools.
+
+Dependency trust and upstream change evidence come from OpenPulse,
+consumed through an interface contract (ROADMAP.md *2027 direction*,
+D-3); the two projects stay independently usable. A combined assurance
+decision over both is a research hypothesis, not a shipped capability.
 
 ## Where SafeAI sits
 

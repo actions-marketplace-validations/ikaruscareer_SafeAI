@@ -6,6 +6,7 @@ Usage::
                             [--manifest <path>] [--baseline <path>]
                             [--policy <path>] [--suppressions <path>]
                             [--registry <path> | --no-registry] [--strict-registry]
+                            [--strict-analysis]
                             [--pr-comment <path>] [--pr-comment-stdout]
                             [--fail-on <level>] [--fail-on-new]
                             [--fail-on-escalation <level>]
@@ -36,32 +37,86 @@ import argparse
 import os
 import sys
 
-from safeai.cmd.postprocess import ScanPostProcessor
+from safeai.cmd.postprocess import FAIL_ON_CATEGORY_PREFIXES, ScanPostProcessor
+from safeai.version import SAFEAI_VERSION
 
 _POLICY_PROFILES = ("developer", "strict-ci", "mcp", "rag", "production-agent")
 
 
+def _add_ssf_claim_options(parser):
+    parser.add_argument("--ssf-issuer", metavar="URI",
+                        help="SET 'iss' claim (default: urn:safeai:project:<project_id>)")
+    parser.add_argument("--ssf-audience", metavar="AUD", action="append",
+                        help="SET 'aud' claim; repeat for several audiences")
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="safeai")
+    parser.add_argument(
+        "-V", "--version", action="version", version=SAFEAI_VERSION,
+        help="Show SafeAI version and exit",
+    )
     sub = parser.add_subparsers(dest="command")
 
     scan = sub.add_parser("scan", help="Statically scan a directory for AI agent capabilities and risks")
-    scan.add_argument("directory")
-    scan.add_argument("--sarif", default="report.sarif")
-    scan.add_argument("--json", dest="json_path")
-    scan.add_argument("--html", dest="html_path")
+    scan.add_argument("directory", help="Target project directory to scan")
+    scan.add_argument(
+        "--sarif",
+        default="report.sarif",
+        help='SARIF 2.1.0 output file path (default: report.sarif in the current '
+             'directory; pass "" to disable)',
+    )
+    scan.add_argument(
+        "--json",
+        dest="json_path",
+        help="Write the JSON scan report to this path",
+    )
+    scan.add_argument(
+        "--html",
+        dest="html_path",
+        help="Write a self-contained HTML report to this path",
+    )
     scan.add_argument("--architecture", action="store_true", default=True, help="Include architecture diagram in HTML report")
     scan.add_argument("--no-architecture", action="store_false", dest="architecture", help="Omit architecture diagram from HTML report")
     scan.add_argument("--architecture-mermaid", action="store_true", default=False, help="Include interactive Mermaid diagram (requires internet)")
-    scan.add_argument("--rules")
-    scan.add_argument("--fail-on", default="critical", choices=["critical", "high", "medium"])
-    scan.add_argument("--verbose", action="store_true")
+    scan.add_argument(
+        "--rules",
+        help="Custom rules YAML directory merged with built-in rules "
+             "(default: <scan-root>/.safeai/rules if present)",
+    )
+    scan.add_argument(
+        "--fail-on",
+        default="critical",
+        choices=["critical", "high", "medium"],
+        help="Minimum finding severity to fail the scan with exit 1 "
+             "(default: critical)",
+    )
+    scan.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable verbose debug logging output",
+    )
+    scan.add_argument("--all-findings", action="store_true",
+                      help="Print one terminal entry per finding instead of grouping repeated "
+                           "governance and capability findings. Reports and gates are unaffected")
     scan.add_argument("--baseline",
                       help="Prior safeai-manifest.json (or legacy JSON report) for new/existing comparison")
     scan.add_argument("--fail-on-new", action="store_true",
                       help="With --baseline: fail only on NEW or REGRESSED findings at/above --fail-on severity")
     scan.add_argument("--manifest", dest="manifest_path",
                       help="Write the canonical KYA manifest (safeai-manifest.json) to this path")
+    scan.add_argument("--experimental-attestation", dest="attestation_path", metavar="PATH",
+                      help="EXPERIMENTAL (no schema-stability promise). With --manifest: also "
+                           "write an unsigned in-toto Statement (Agent Authority Attestation) "
+                           "for the manifest to PATH")
+    scan.add_argument("--ocsf", dest="ocsf_path", metavar="PATH",
+                      help="Write findings and authority changes as OCSF 1.9.0 events "
+                           "(JSON Lines) to PATH. File only: nothing is sent")
+    scan.add_argument("--ssf-set", dest="ssf_set_path", metavar="PATH",
+                      help="Write unsigned SSF Security Event Token payloads (JSON Lines) "
+                           "for MATERIAL / HIGH_RISK authority changes to PATH. File only: "
+                           "nothing is signed or sent")
+    _add_ssf_claim_options(scan)
     scan.add_argument("--digest-file", dest="digest_file",
                       help="With --manifest: also write '<canonical-sha256>  <manifest-basename>' "
                            "to PATH (the digest `safeai manifest verify` reports; not a raw file hash)")
@@ -72,6 +127,15 @@ def _build_parser():
                       help="Do not create or update the local KYA registry")
     scan.add_argument("--strict-registry", action="store_true",
                       help="Fail the scan if registry persistence fails")
+    scan.add_argument("--strict-analysis", action="store_true",
+                      help="Exit 2 when the analysis is incomplete: a file could "
+                           "not be read, a parser, component extractor or analyser "
+                           "plugin failed, a configuration file could not be parsed, "
+                           "no file was read at all, or unread source files in "
+                           "languages SafeAI cannot analyse outnumber the Python "
+                           "files read. Without this flag the same "
+                           "facts are reported (analysis_completeness) and printed as "
+                           "a warning, and the exit code is unchanged.")
     scan.add_argument("--pr-comment", dest="pr_comment_path",
                       help="Write a reviewer-facing Markdown summary of capability "
                            "escalations to PATH (never posted anywhere)")
@@ -95,10 +159,18 @@ def _build_parser():
                       choices=["developer", "strict-ci", "mcp", "rag", "production-agent"],
                       help="Named policy profile to load (extends --policy, does not replace it)")
     scan.add_argument("--unknown-authority", choices=["pass", "review", "block"],
-                      help="How to govern unattributable (UNKNOWN) tool authority when the "
+                      help="How to govern unattributable (UNKNOWN) tool authority, and new or "
+                           "wider authority that belongs to no named tool, when the "
                            "policy file sets no authority.unknown: pass (default, unchanged), "
                            "review (require human review), or block. Explicit policy file "
-                           "setting always wins.")
+                           "setting always wins. block requires --baseline.")
+    scan.add_argument("--allow-diff-blind-baseline", action="store_true",
+                      help="Warn, but do not fail, when a requested diff-dependent "
+                           "gate (--fail-on-authority-change, --fail-on-escalation, "
+                           "--unknown-authority block, or a policy authority.unknown: "
+                           "deny) cannot read the baseline because it carries neither "
+                           "'tool_surface' nor 'normalized_capabilities'. Without this "
+                           "flag that combination exits 2.")
     scan.add_argument("--suppressions",
                       help="Suppressions YAML file (default: <scan-root>/.safeai/suppressions.yml if present)")
     scan.add_argument("--strict-suppressions", action="store_true",
@@ -109,6 +181,15 @@ def _build_parser():
     scan.add_argument("--strict-exceptions", action="store_true",
                       help="Fail the scan (exit 1) when expired or stale exceptions are detected "
                            "(default: warn only)")
+    scan.add_argument("--require-approval", action="store_true",
+                      help="Fail the scan (exit 1) when an active exception or an applied "
+                           "suppression has no approval by someone other than its owner "
+                           "(approval block: approved_by, approved_at, escalation_owner), "
+                           "or when the --baseline manifest is not approved")
+    scan.add_argument("--baseline-approval", dest="baseline_approval_path", metavar="PATH",
+                      help="Approval record for the --baseline manifest (default: "
+                           "<baseline>.approval.json if present; see "
+                           "'safeai manifest approve')")
     # --- SafeAI Security Scorecard ---
     scan.add_argument("--scorecard", dest="scorecard_path",
                       help="Write the SafeAI Security Scorecard Markdown report to PATH")
@@ -127,11 +208,14 @@ def _build_parser():
                            "not change --fail-on/--fail-on-new/--fail-on-escalation.")
     scan.add_argument("--fail-on-rule", dest="fail_on_rule", nargs="+", metavar="PATTERN",
                       help="Fail when any finding matches a rule ID pattern "
-                           "(glob-style: GOV_*, MCP_*, ESC_*, etc.). Multiple "
-                           "patterns are OR'd. Example: --fail-on-rule GOV_* MCP_*")
+                           "(glob-style: GOV_*, MCP_*, CAP_*, etc.). Multiple "
+                           "patterns are OR'd. Example: --fail-on-rule GOV_* MCP_*. "
+                           "Escalation rules (ESC_*) are not findings: use "
+                           "--fail-on-escalation. A pattern that matches only "
+                           "escalation rules is a usage error (exit 2); one that "
+                           "matches no known rule prints a warning.")
     scan.add_argument("--fail-on-category", dest="fail_on_category", nargs="+", metavar="NAME",
-                      choices=["security", "governance", "capability", "dataflow",
-                               "prompt", "data_leakage", "mcp", "dependency"],
+                      choices=sorted(FAIL_ON_CATEGORY_PREFIXES),
                       help="Fail when any finding belongs to this category. "
                            "Multiple categories are OR'd. "
                            "Example: --fail-on-category security governance")
@@ -232,6 +316,45 @@ def _build_parser():
     man_validate.add_argument("file", help="Path to safeai-manifest.json")
     man_verify = manifest_sub.add_parser("verify", help="Verify a manifest integrity digest (offline)")
     man_verify.add_argument("file", help="Path to safeai-manifest.json")
+    man_verify.add_argument("--attestation", metavar="PATH",
+                            help="Also check that this experimental attestation (in-toto "
+                                 "Statement) attests to the manifest")
+    man_export = manifest_sub.add_parser(
+        "export", help="Write OCSF events or SSF SET payloads from a verified manifest (offline)")
+    man_export.add_argument("file", help="Path to safeai-manifest.json")
+    man_export.add_argument("--format", required=True, choices=["ocsf", "ssf-set"],
+                            help="ocsf: OCSF 1.9.0 events; ssf-set: SSF SET payloads")
+    man_export.add_argument("--output", "-o", required=True, metavar="PATH",
+                            help="Output file (JSON Lines)")
+    _add_ssf_claim_options(man_export)
+    man_approve = manifest_sub.add_parser(
+        "approve", help="Record who approved a manifest as the baseline (offline)")
+    man_approve.add_argument("file", help="Path to the baseline safeai-manifest.json")
+    man_approve.add_argument("--by", required=True, dest="approved_by",
+                             help="Approver (for example an email address)")
+    man_approve.add_argument("--at", dest="approved_at",
+                             help="Approval date, YYYY-MM-DD (default: today, UTC)")
+    man_approve.add_argument("--owner", dest="baseline_owner",
+                             help="Who proposed the baseline; an approval by the owner is "
+                                  "self-approved")
+    man_approve.add_argument("--escalation-owner", dest="escalation_owner",
+                             help="Who the approval escalates to")
+    man_approve.add_argument("--output", "-o", metavar="PATH",
+                             help="Record path (default: <file>.approval.json)")
+    man_routes = manifest_sub.add_parser(
+        "agent-routes",
+        help="Write the agent dependency routes for a pull request (for OpenPulse; offline)")
+    man_routes.add_argument("file", help="Path to the head scan's safeai-manifest.json")
+    man_routes.add_argument("--base", required=True, metavar="REV",
+                            help="Base commit of the pull request (the checkout is the head)")
+    man_routes.add_argument("--repo", default=".", metavar="PATH",
+                            help="The git checkout (default: current directory)")
+    man_routes.add_argument("--repository", metavar="OWNER/NAME",
+                            help="Repository (default: from the CI environment)")
+    man_routes.add_argument("--pull-request", type=int, metavar="N",
+                            help="Pull request number (default: from the CI environment)")
+    man_routes.add_argument("--output", "-o", required=True, metavar="PATH",
+                            help="Output file (safeai.agent-dependency-routes v0.1 JSON)")
 
     telemetry = sub.add_parser("telemetry", help="Manage opt-in usage telemetry")
     telemetry.add_argument(
@@ -245,6 +368,22 @@ def _build_parser():
     rules_check = rules_sub.add_parser("check", help="Validate rules and run pack fixtures")
     rules_check.add_argument("directory", nargs="?", default=".safeai/rules",
                              help="Rule pack directory (default: .safeai/rules)")
+
+    benchmark = sub.add_parser(
+        "benchmark",
+        help="Run the offline authority-evidence validation corpus (offline)")
+    benchmark.add_argument("--corpus", default=None,
+                           help="Corpus root (default: tests/benchmarks/authority)")
+    benchmark.add_argument("--case", default=None,
+                           help="Run one case or category only (e.g. terraform/linked_match)")
+    benchmark.add_argument("--workdir", default=None,
+                           help="Scratch directory for scan outputs (default: temp dir)")
+    benchmark.add_argument("--no-determinism", action="store_true",
+                           help="Skip repeat + order-shuffle determinism checks")
+    benchmark.add_argument("--json", dest="json_path", default=None,
+                           help="Write the machine-readable evaluation to PATH")
+    benchmark.add_argument("--markdown", dest="markdown_path", default=None,
+                           help="Write the reviewer-facing brief to PATH")
 
     return parser
 
@@ -336,11 +475,11 @@ def _run_welcome():
 
     print("5. DOCUMENTATION")
     print("-" * 40)
-    print("  README:            https://github.com/ikaruscareer/SafeAI#readme")
-    print("  User Guide:        https://github.com/ikaruscareer/SafeAI/blob/main/USER_GUIDE.md")
-    print("  Reporting Guide:   https://github.com/ikaruscareer/SafeAI/blob/main/REPORTING_GUIDE.md")
-    print("  Framework Support: https://github.com/ikaruscareer/SafeAI/blob/main/FRAMEWORK_SUPPORT.md")
-    print("  Roadmap:           https://github.com/ikaruscareer/SafeAI/blob/main/ROADMAP.md")
+    print("  README:            https://github.com/IkarusAILabs/SafeAI#readme")
+    print("  User Guide:        https://github.com/IkarusAILabs/SafeAI/blob/main/USER_GUIDE.md")
+    print("  Reporting Guide:   https://github.com/IkarusAILabs/SafeAI/blob/main/REPORTING_GUIDE.md")
+    print("  Framework Support: https://github.com/IkarusAILabs/SafeAI/blob/main/FRAMEWORK_SUPPORT.md")
+    print("  Roadmap:           https://github.com/IkarusAILabs/SafeAI/blob/main/ROADMAP.md")
     print()
     print("=" * 60)
     print("  Run 'safeai scan .' to get started!")
@@ -617,6 +756,41 @@ def _run_rules_check(args):
     return 0
 
 
+def _run_benchmark(args):
+    """Handle ``safeai benchmark``: run the authority corpus (offline).
+
+    The benchmark measures; it never gates. Exit 0 when every case
+    holds, 1 on truth mismatch, 2 on harness/usage error.
+    """
+    import tempfile
+
+    from safeai.benchmark import report as report_mod
+    from safeai.benchmark import runner as runner_mod
+
+    corpus = args.corpus or runner_mod.default_corpus()
+    workdir = args.workdir or tempfile.mkdtemp(prefix="safeai-bench-")
+    try:
+        aggregate = runner_mod.run_corpus(
+            corpus, workdir, case_filter=args.case,
+            determinism=not args.no_determinism)
+    except runner_mod.BenchmarkError as exc:
+        print(f"authority benchmark harness error: {exc}")
+        return 2
+    if args.json_path:
+        report_mod.write_json(aggregate, args.json_path)
+    if args.markdown_path:
+        report_mod.write_markdown(aggregate, args.markdown_path)
+    failed = [r["id"] for r in aggregate.get("cases", [])
+              if not r.get("passed")]
+    if failed:
+        print(f"authority benchmark: {len(failed)} case(s) mismatched: "
+              f"{', '.join(failed)}")
+        return 1
+    print(f"authority benchmark: all "
+          f"{len(aggregate.get('cases', []))} cases hold")
+    return 0
+
+
 def main(argv=None):
     _configure_stdout()
     parser = _build_parser()
@@ -640,7 +814,8 @@ def main(argv=None):
         exit_code = _run_welcome()
     elif args.command == "manifest":
         if not getattr(args, "manifest_command", None):
-            parser.error("manifest requires a subcommand: validate|verify")
+            parser.error("manifest requires a subcommand: "
+                         "validate|verify|export|approve|agent-routes")
         from safeai.cmd.manifest_cli import run_manifest_command
         exit_code = run_manifest_command(args)
     elif args.command == "telemetry":
@@ -649,6 +824,8 @@ def main(argv=None):
         if getattr(args, "rules_command", None) != "check":
             parser.error("rules requires a subcommand: check")
         exit_code = _run_rules_check(args)
+    elif args.command == "benchmark":
+        exit_code = _run_benchmark(args)
     else:
         parser.print_help()
 

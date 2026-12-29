@@ -7,9 +7,23 @@ All additions are additive keys — existing consumers of the report dict
 are unaffected.
 """
 
-from safeai.kya.fingerprints import fingerprint_finding, normalize_path
+from safeai.kya.contract import GATEABILITY_VALUES, PROVENANCE_CLASSES
+from safeai.kya.fingerprints import (
+    fingerprint_finding,
+    fingerprint_path,
+    normalize_path,
+)
 from safeai.kya.identity import derive_agent_id
 from safeai.kya.util import confidence_label, redact_secrets
+
+__all__ = [
+    "GATEABILITY_VALUES",
+    "PROVENANCE_CLASSES",
+    "build_agent_records",
+    "gateability_for",
+    "normalize_findings",
+    "provenance_class_for",
+]
 
 # Concise, actionable remediation guidance for the highest-value rules.
 # Analyzers that already emit remediation keep their own text.
@@ -32,6 +46,7 @@ _ANALYZER_BY_RULE_PREFIX = {
     "DATA_LEAKAGE": "data_leakage",
     "ENV_DEP_": "env_dependency",
     "DEP_": "env_dependency",
+    "IAC_": "iac",
     "MCP_": "mcp",
     "SKILL_": "skill",
     "TOOL_DEF_": "tool_def",
@@ -70,8 +85,7 @@ _DECLARED_ANALYZERS = frozenset({
 GATEABILITY_DETERMINISTIC = "deterministic"
 GATEABILITY_REVIEW_ONLY = "review-only"
 
-PROVENANCE_CLASSES = ("declared", "detected", "inferred", "unknown")
-GATEABILITY_VALUES = (GATEABILITY_DETERMINISTIC, GATEABILITY_REVIEW_ONLY)
+# Enums are imported from safeai.kya.contract (single source of truth).
 
 
 def provenance_class_for(finding, analyzer, heuristic):
@@ -86,13 +100,24 @@ def provenance_class_for(finding, analyzer, heuristic):
     return "detected"
 
 
+#: Rules that ship in Lane B (review-only) until their precision is
+#: published (ADR-0008): v2.9 package-manager authority, v2.10 Separation
+#: of Duties.
+LANE_B_RULES = frozenset({"CAP_package_manager", "SOD_CONFLICTING_AUTHORITY"})
+
+
 def gateability_for(finding, provenance_class):
     """Return the gateability for a normalized finding.
 
     Heuristic or unknown-provenance findings are review-only: no heuristic
-    may fail a Lane-A deterministic gate on its own.
+    may fail a Lane-A deterministic gate on its own. Repository-IaC
+    evidence is review-only by construction (ADR-0008): grants observed
+    in IaC can inform human review but never fail a gate. So are rules in
+    ``LANE_B_RULES``, whatever their provenance.
     """
-    if provenance_class in ("inferred", "unknown"):
+    if provenance_class in ("inferred", "unknown", "repo-iac-observed"):
+        return GATEABILITY_REVIEW_ONLY
+    if finding.get("rule_id") in LANE_B_RULES:
         return GATEABILITY_REVIEW_ONLY
     return GATEABILITY_DETERMINISTIC
 
@@ -195,8 +220,10 @@ def build_agent_records(report, project_id, first_seen=None):
             named = [(None, "unknown", {})]
 
         for name, agent_type, item in named:
-            path = normalize_path(model.get("file"))
-            agent_id = derive_agent_id(project_id, framework, name, path, agent_type)
+            # The ID keeps the frozen pre-2.12 path form, so agent identities
+            # (and registry history) survive the path-display fix.
+            agent_id = derive_agent_id(project_id, framework, name,
+                                       fingerprint_path(model.get("file")), agent_type)
             record = records.get(agent_id)
             if record is None:
                 record = {

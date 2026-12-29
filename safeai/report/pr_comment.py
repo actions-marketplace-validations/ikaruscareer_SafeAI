@@ -20,11 +20,50 @@ Design constraints, all enforced by tests:
 * Nothing is posted anywhere. This module returns a string.
 """
 
+import re
 import sys
 
 from safeai.analysis.tool_identity import display_name
-from safeai.kya.assurance import BOUNDARY_SENTENCE
+from safeai.kya.assurance import BOUNDARY_SENTENCE, analysis_gap
 from safeai.severity import ESCALATION_SEVERITIES
+
+#: Mentions that would notify a user or team if left raw in a PR comment.
+_AT_HANDLE = re.compile(
+    r"@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?"
+    r"(?:/[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38}[A-Za-z0-9])?)?)"
+)
+
+#: Markdown inline links in attacker-controlled paths/messages.
+_MD_LINK = re.compile(r"\[([^\]]*)\]\(([^)]*)\)")
+
+
+def sanitize_pr_text(value):
+    """Neutralize markdown that could break or weaponize a PR comment.
+
+    Finding messages, file paths, data-flow evidence, and remediation
+    text all originate in the scanned diff. A crafted branch can put
+    backticks, fences, HTML comments, ``@mentions``, or ``[x](url)``
+    links into those fields. This helper:
+
+    * collapses newlines so injection cannot inflate the 60-line cap
+    * replaces backticks (so fences and inline-code breakouts die)
+    * breaks HTML comment delimiters
+    * strips the leading ``@`` from GitHub-style handles
+    * renders markdown links as plain ``label (url)`` text
+    * drops C0 control characters (terminal escapes, null bytes)
+    """
+    text = str(value or "")
+    text = "".join(ch for ch in text
+                   if ch in (chr(10), chr(13))
+                   or (32 <= ord(ch) != 127))
+    text = text.replace(chr(13) + chr(10), chr(10)).replace(chr(13), chr(10))
+    text = " ".join(part.strip() for part in text.split(chr(10)))
+    text = text.replace("`", "'")
+    text = text.replace("<!--", "< !--").replace("-->", "-- >")
+    text = _AT_HANDLE.sub(r"\1", text)
+    text = _MD_LINK.sub(r"\1 (\2)", text)
+    return text
+
 
 #: CI keys on this to find its own previous comment.
 MARKER = "<!-- safeai:pr-comment:v1 -->"
@@ -69,7 +108,7 @@ def _evidence_label(evidence):
     for item in evidence or []:
         if not isinstance(item, dict):
             continue
-        path = item.get("path")
+        path = sanitize_pr_text(item.get("path"))
         if not path:
             continue
         line = item.get("line")
@@ -151,17 +190,17 @@ def _recommended_action(escalation):
     remediation = escalation.get("remediation") or {}
     actions = remediation.get("recommended_actions") or []
     if not actions:
-        summary = (remediation.get("summary") or "").strip()
+        summary = sanitize_pr_text(remediation.get("summary") or "").strip()
         return summary or None
-    return str(actions[0]).strip() or None
+    return sanitize_pr_text(actions[0]).strip() or None
 
 
 def _render_block(block):
     """Two lines per tool: what it is, then why it matters."""
     mark = _SEVERITY_MARK.get(block["severity"], block["severity"])
-    lines = [f"**`{block['tool_key']}`** — {_access_phrase(block)}  ⚠️ {mark}"]
+    lines = [f"**`{sanitize_pr_text(block['tool_key'])}`** — {_access_phrase(block)}  ⚠️ {mark}"]
     primary = block["escalations"][0]
-    detail = str(primary.get("summary") or primary.get("id") or "").strip()
+    detail = sanitize_pr_text(primary.get("summary") or primary.get("id") or "").strip()
     evidence = _evidence_label(primary.get("evidence"))
     extra = len(block["escalations"]) - 1
     parts = [detail] if detail else []
@@ -200,7 +239,9 @@ def _first_scan_summary(report):
         lines.append("")
         lines.append("Highest-authority capabilities found:")
         for name, mode, tool_key in capabilities:
-            lines.append(f"- `{tool_key}` — {name} ({mode})")
+            lines.append(
+                f"- `{sanitize_pr_text(tool_key)}` — {sanitize_pr_text(name)} ({mode})"
+            )
     return lines
 
 
@@ -220,12 +261,12 @@ def _dataflow_paths(report, budget=7):
         if finding.get("status") not in ("new", "regressed"):
             continue
         sink = rule_id[len("DATAFLOW_"):]
-        evidence = str(finding.get("evidence") or "")
+        evidence = sanitize_pr_text(finding.get("evidence") or "")
         source = ""
         if "->" in evidence:
             source = evidence.split("->")[0].replace("source:", "").strip()
-        label = f"{source} → {sink}" if source else sink
-        where = f"{finding.get('file')}:{finding.get('line')}"
+        label = sanitize_pr_text(f"{source} → {sink}" if source else sink)
+        where = sanitize_pr_text(f"{finding.get('file')}:{finding.get('line')}")
         ranked.append((_severity_rank(finding.get("severity")), label, where))
 
     if not ranked:
@@ -242,6 +283,107 @@ def _dataflow_paths(report, budget=7):
     return lines[:budget]
 
 
+def _iac_authority(report, budget=9):
+    """IaC authority correlation verdicts as concise review-only lines.
+
+    Lane B by construction (ADR-0008): verdicts inform human review and
+    never gate. Only raw IaC evidence refs are shown — never arbitrary
+    IaC content — and every interpolated value passes through
+    ``sanitize_pr_text``. Returns at most ``budget`` lines including the
+    heading and overflow line. Empty when the scan carries no verdicts.
+    """
+    iac = report.get("iac_correlations") or {}
+    verdicts = [v for v in iac.get("verdicts") or [] if isinstance(v, dict)]
+    if not verdicts:
+        return []
+    order = {"EXCESS_AUTHORITY": 0, "AUTHORITY_MISMATCH": 1,
+             "UNVERIFIED_LINK": 2, "MATCH": 3, "UNKNOWN": 4}
+    grants = iac.get("grants") or []
+    ranked = sorted(
+        verdicts,
+        key=lambda v: (order.get(str(v.get("verdict")), 5),
+                       str(v.get("domain") or "")),
+    )
+    lines = [("**Infrastructure authority** (Lane B / review-only — "
+              "IaC evidence, never a gate):"), ""]
+    shown = ranked[: max(0, (budget - 3) // 3)]
+    for item in shown:
+        label = sanitize_pr_text(str(item.get("verdict") or "UNKNOWN"))
+        domain = sanitize_pr_text(str(item.get("domain") or "unknown"))
+        identity = item.get("identity_ref") or {}
+        who = sanitize_pr_text(str(identity.get("name") or "repository"))
+        lines.append(f"{label}   {domain} — {who}")
+        detail = _iac_verdict_detail(item, grants)
+        if detail:
+            lines.append(f"  {detail}")
+        refs = item.get("grant_evidence_refs") or []
+        where = sanitize_pr_text(refs[0]) if refs else "repo IaC"
+        lines.append(f"  Evidence: `{where}`")
+    hidden = len(ranked) - len(shown)
+    if hidden > 0:
+        lines.append(f"- +{hidden} more {_plural(hidden, 'verdict')}")
+    return lines[:budget]
+
+
+def _delegation_changes(diff, budget=7):
+    """Delegation changes (v2.10) as review-only lines; empty when none."""
+    block = (diff or {}).get("delegation_changes") or {}
+    changes = [c for c in block.get("changes") or [] if isinstance(c, dict)]
+    if not changes or budget < 3:
+        return []
+    lines = ["**Delegation changes** (Lane B / review-only, never a gate):", ""]
+    shown = changes[: budget - 3]
+    for change in shown:
+        kind = sanitize_pr_text(str(change.get("type") or ""))
+        detail = sanitize_pr_text(str(change.get("detail") or ""))
+        lines.append(f"- `{kind}` {detail}")
+    hidden = len(changes) - len(shown)
+    if hidden > 0:
+        lines.append(f"- +{hidden} more delegation {_plural(hidden, 'change')}")
+    return lines[:budget]
+
+
+def _identity_changes(diff, budget=7):
+    """Workload-identity changes (v2.10) as review-only lines.
+
+    Lane B: these never gate. Every interpolated value is sanitized;
+    credential *names* appear, never values. Empty when there are none.
+    """
+    block = (diff or {}).get("workload_identity_changes") or {}
+    changes = [c for c in block.get("changes") or [] if isinstance(c, dict)]
+    if not changes or budget < 3:
+        return []
+    lines = ["**Workload identity changes** (Lane B / review-only, never a gate):", ""]
+    shown = changes[: budget - 3]
+    for change in shown:
+        kind = sanitize_pr_text(str(change.get("type") or ""))
+        who = sanitize_pr_text(str(change.get("workload") or change.get("subject") or ""))
+        detail = sanitize_pr_text(str(change.get("detail") or ""))
+        lines.append(f"- `{kind}` {who}: {detail}")
+    hidden = len(changes) - len(shown)
+    if hidden > 0:
+        lines.append(f"- +{hidden} more identity {_plural(hidden, 'change')}")
+    return lines[:budget]
+
+
+def _iac_verdict_detail(item, grants):
+    """One-line authority substance for a verdict (sanitized)."""
+    refs = set(item.get("grant_evidence_refs") or [])
+    for grant in grants:
+        if not isinstance(grant, dict):
+            continue
+        ref = f"{grant.get('source_file')}:{grant.get('line', 0)}"
+        if ref not in refs:
+            continue
+        actions = grant.get("actions") or {}
+        resources = grant.get("resources") or {}
+        first_action = (actions.get("values") or ["?"])[0]
+        first_resource = (resources.get("values") or ["?"])[0]
+        return sanitize_pr_text(f"{first_action} -> {first_resource}")
+    reason = str(item.get("reason") or "")
+    return sanitize_pr_text(reason.split(".")[0]) if reason else ""
+
+
 def _review_questions(report, budget=7):
     """Lane-B policy matches as reviewer questions (never CI gates).
 
@@ -253,8 +395,8 @@ def _review_questions(report, budget=7):
     for match in decision.get("matches") or []:
         if match.get("lane") != "B":
             continue
-        seen.append((match.get("policy_id") or "review",
-                     match.get("message") or "requires human review"))
+        seen.append((sanitize_pr_text(match.get("policy_id") or "review"),
+                     sanitize_pr_text(match.get("message") or "requires human review")))
     if not seen:
         return []
     lines = ["**Human review** (questions for a reviewer — not CI gates):", ""]
@@ -301,7 +443,10 @@ def _footer(report):
             f" {inferred} access mode{'' if inferred == 1 else 's'} in this scan "
             "were inferred rather than declared."
         )
-    return f"_{sentence}_"
+    # On the same line, so the comment's line cap still holds.
+    gap = analysis_gap(report.get("analysis_completeness"))
+    prefix = f"**Not everything was analysed:** {sanitize_pr_text(gap)}. " if gap else ""
+    return f"{prefix}_{sentence}_"
 
 
 def _truncate(lines, total_blocks, shown_blocks):
@@ -333,16 +478,52 @@ def render_pr_comment(report, ci_context=None):
     diff = report.get("capability_diff") or {}
     lines = [MARKER, ""]
 
+    policy = report.get("policy_decision") or {}
+    is_insufficient = policy.get("outcome") == "insufficient-evidence"
+    banner = []
+    if is_insufficient:
+        banner.append("### SafeAI — insufficient evidence to pass gate")
+        banner.append("")
+        codes = [sanitize_pr_text(c) for c in (policy.get("reason_codes") or []) if c]
+        if not codes and policy.get("reason_code"):
+            codes = [sanitize_pr_text(policy["reason_code"])]
+        msg = sanitize_pr_text(
+            policy.get("message")
+            or (policy.get("reasons") or ["A required gate input could not be established."])[0]
+        )
+        if codes:
+            code_text = ", ".join(f"`{c}`" for c in codes)
+            banner.append(f"**Decision:** `insufficient-evidence` ({code_text})")
+        else:
+            banner.append("**Decision:** `insufficient-evidence`")
+        banner.append(msg)
+
     if not diff or not diff.get("baseline_available", False):
-        lines.extend(_first_scan_summary(report))
+        if is_insufficient:
+            lines.extend(banner)
+        else:
+            lines.extend(_first_scan_summary(report))
         lines.extend(["", _footer(report)])
         return "\n".join(lines) + "\n"
 
     blocks = _tool_blocks(diff)
     if not blocks:
-        lines.append("### SafeAI — no capability escalations in this change")
+        if is_insufficient:
+            lines.extend(banner)
+        else:
+            lines.append("### SafeAI — no capability escalations in this change")
+        delegation_lines = _delegation_changes(diff, budget=(MAX_LINES - 6) // 2)
+        if delegation_lines:
+            lines.extend([""] + delegation_lines)
+        identity_lines = _identity_changes(diff, budget=(MAX_LINES - 6) // 2)
+        if identity_lines:
+            lines.extend([""] + identity_lines)
         lines.extend(["", _footer(report)])
         return "\n".join(lines) + "\n"
+
+    if is_insufficient:
+        lines.extend(banner)
+        lines.append("")
 
     total = sum(len(block["escalations"]) for block in blocks)
     heading = (
@@ -371,9 +552,24 @@ def render_pr_comment(report, ci_context=None):
         sections = _dataflow_paths(report, budget=remaining)
         questions = _review_questions(
             report, budget=max(0, remaining - len(sections)))
-        if sections and questions:
+        iac_lines = _iac_authority(
+            report, budget=max(0, remaining - len(sections) - len(questions)))
+        if sections and (questions or iac_lines):
             sections.append("")
         sections.extend(questions)
+        if questions and iac_lines:
+            sections.append("")
+        sections.extend(iac_lines)
+        delegation_lines = _delegation_changes(
+            diff, budget=max(0, remaining - len(sections) - 1))
+        if sections and delegation_lines:
+            sections.append("")
+        sections.extend(delegation_lines)
+        identity_lines = _identity_changes(
+            diff, budget=max(0, remaining - len(sections) - 1))
+        if sections and identity_lines:
+            sections.append("")
+        sections.extend(identity_lines)
         if sections:
             lines.extend(sections)
             lines.append("")

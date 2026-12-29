@@ -9,18 +9,27 @@ expressions (shell, filesystem, model API calls).
 
 import re
 
-from safeai.analysis.capabilities import dedupe_capabilities, make_capability
+from safeai.analysis import package_managers
+from safeai.analysis.capabilities import (
+    dedupe_capabilities,
+    is_file_call,
+    make_capability,
+)
 from safeai.analysis.semantic import (
     build_semantic_document,
     resolve_symbol,
     resolve_symbol_origin,
 )
+from safeai.analysis.tool_calls import ToolCalls
 from safeai.frameworks import register_parser
 
 
 @register_parser
 class LangGraphParser:
     name = "langgraph"
+    # Shell, file and HTTP calls in registered tool functions are reported
+    # as that tool's authority (safeai.analysis.tool_bodies).
+    attributes_tool_bodies = True
 
     def detect(self, path, content, scan_ctx=None):
         if not path.endswith(".py"):
@@ -57,6 +66,8 @@ class LangGraphParser:
         relationships = []
         capabilities = []
 
+        tool_calls = ToolCalls(doc, content, scan_ctx)
+        named_like_a_tool = False
         for call in doc.calls:
             resolved = resolve_symbol(doc, call["name"])
             origin = resolve_symbol_origin(doc, call["name"], import_graph=import_graph)
@@ -65,7 +76,8 @@ class LangGraphParser:
                 edges.append({"name": call["name"], "line": call.get("line"), "kwargs": call.get("kwargs", {}), "evidence": call["name"]})
                 workflows.append({"name": call["name"], "line": call.get("line"), "kwargs": call.get("kwargs", {}), "evidence": call["name"]})
                 planners.append({"name": call["name"], "line": call.get("line"), "evidence": call["name"]})
-            if "bind_tools" in lname or lname.endswith("tool"):
+            named_like_a_tool = named_like_a_tool or "bind_tools" in lname or lname.endswith("tool")
+            if tool_calls.is_tool(call):
                 tools.append({"name": call["name"], "line": call.get("line"), "kwargs": call.get("kwargs", {}), "evidence": call["name"]})
             if "prompt" in lname:
                 prompts.append({"name": call["name"], "line": call.get("line"), "evidence": call["name"]})
@@ -78,7 +90,10 @@ class LangGraphParser:
 
             if any(s in lname for s in ["subprocess", "os.system", "popen"]):
                 capabilities.append(make_capability("shell_execution", "Shell", self.name, call["name"], confidence=0.9, risk_weight=1.6, resolved_definition=f"{origin.get('qualified_name')}@{origin.get('file') or 'unknown'}"))
-            if any(s in lname for s in ["open", "pathlib", "os.remove", "os.write"]):
+                package_manager = package_managers.call_capability(call, self.name, resolved_definition=f"{origin.get('qualified_name')}@{origin.get('file') or 'unknown'}")
+                if package_manager:
+                    capabilities.append(package_manager)
+            if is_file_call(lname):
                 capabilities.append(make_capability("filesystem_access", "Filesystem", self.name, call["name"], confidence=0.85, risk_weight=1.2, resolved_definition=f"{origin.get('qualified_name')}@{origin.get('file') or 'unknown'}"))
 
         for workflow in workflows:
@@ -97,7 +112,11 @@ class LangGraphParser:
         if not edges:
             edges = [{"name": x, "evidence": x} for x in re.findall(r"add_edge\(([^)]+)\)|add_conditional_edges\(([^)]+)\)", content)]
             edges = [{"name": a or b, "evidence": a or b} for a, b in edges if (a or b)]
-        if not tools:
+        if not named_like_a_tool and tool_calls.parsed:
+            # The text search below used to stand in for these, and named
+            # each one after its parameters.
+            tools.extend(tool_calls.decorated_functions())
+        elif not tools and not tool_calls.parsed:
             regex_tools = re.findall(r"bind_tools\(([^)]+)\)|tool\(([^)]+)\)", content)
             tools = [{"name": a or b, "evidence": a or b} for a, b in regex_tools if (a or b)]
         if not models:

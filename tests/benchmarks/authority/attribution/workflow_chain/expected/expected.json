@@ -1,0 +1,56 @@
+{
+  "case": "attribution/workflow_chain",
+  "truth_schema_version": "2.0",
+  "annotation": {
+    "basis": "human_reviewed_source",
+    "confidence": "high",
+    "rationale": "Revised 2026-12-21, accepted by the project owner (#412): the input opens no file. The filesystem_access expected before came from the LangGraph parser matching 'open' in urllib.request.urlopen, which is an HTTP call. Migrated mechanically from probe-verified legacy truth; full corpus holds. canonical block absent: gold derived from legacy reviewed sections",
+    "derivation": "independent_annotation"
+  },
+  "notes": "Agent -> workflow -> tool -> capability. The fetch/check nodes and their HTTP and shell capabilities are detected but attributed to no tool.",
+  "agents": [],
+  "tools": [
+    {
+      "tool_key": "unknown:unattributed",
+      "capabilities": [
+        {
+          "name": "shell_execution",
+          "access_mode": "execute"
+        }
+      ]
+    }
+  ],
+  "must_fire": [
+    "CAP_shell",
+    "CAP_http"
+  ],
+  "must_not_fire": [],
+  "evidence_refs": [
+    "graph.py"
+  ],
+  "uncertainty": [
+    {
+      "kind": "unlinked",
+      "match": "shell_execution"
+    }
+  ],
+  "canonical": {
+    "agents": [],
+    "tools": [],
+    "capabilities": [
+      {
+        "tool": null,
+        "capability": "shell_execution",
+        "access_mode": "execute",
+        "attribution": "unresolved"
+      }
+    ],
+    "unknown_expectations": [
+      {
+        "area": "unlinked",
+        "expected": "UNVERIFIED_LINK",
+        "match": "shell_execution"
+      }
+    ]
+  }
+}

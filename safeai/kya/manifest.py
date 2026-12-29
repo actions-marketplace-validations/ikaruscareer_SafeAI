@@ -15,6 +15,7 @@ Determinism contract:
 import json
 import os
 
+from safeai.analysis.evidence_metrics import compute_evidence_metrics
 from safeai.kya import (
     MANIFEST_SCHEMA_VERSION,
     MANIFEST_TYPE,
@@ -89,6 +90,42 @@ def _authority_change_counts(report):
     return {}
 
 
+def _iac_correlations_entry(report):
+    """Compact IaC authority correlation evidence (v2.5, Lane B).
+
+    Returns None when the scan carries no IaC correlation (a pre-v2.5
+    report, or a pre-v2.10 report with no grants or verdicts) so the
+    block stays absent rather than empty. Since v2.10 a scan always has
+    a ``workload_identity`` block, so the entry is always present. Schema v2: identities, agent_identity_links, grants,
+    grant_bindings, verdicts with full evidence refs.
+    """
+    iac = report.get("iac_correlations")
+    if not isinstance(iac, dict):
+        return None
+    workload_identity = iac.get("workload_identity")
+    if not (iac.get("grants") or iac.get("verdicts")
+            or isinstance(workload_identity, dict)):
+        return None
+    entry = {
+        "schema_version": int(iac.get("schema_version") or 2),
+        "correlation_model": iac.get("correlation_model"),
+        "lane": "B",
+        "files": iac.get("files") or {},
+        "identities": iac.get("identities") or [],
+        "agent_identity_links": iac.get("agent_identity_links") or [],
+        "grants": iac.get("grants") or [],
+        "grant_bindings": iac.get("grant_bindings") or [],
+        "verdicts": iac.get("verdicts") or [],
+        "counts": iac.get("counts") or {},
+    }
+    # v2.10: kept even when empty, so a later scan using this manifest as
+    # its baseline can tell "no identities" from "not collected" (v2.10
+    # identity change types).
+    if isinstance(workload_identity, dict):
+        entry["workload_identity"] = workload_identity
+    return entry
+
+
 def _capability_counts(agents, report):
     counts = {}
     seen = set()
@@ -124,6 +161,11 @@ def _escalation_entries(report):
             })
     entries.sort(key=lambda e: (str(e.get("tool_key")), str(e.get("id"))))
     return entries
+
+
+def _diff_block(report, key):
+    block = (report.get("capability_diff") or {}).get(key)
+    return block if isinstance(block, dict) else None
 
 
 def build_manifest(report, *, project, scan_meta, safeai_meta, agents,
@@ -230,9 +272,28 @@ def build_manifest(report, *, project, scan_meta, safeai_meta, agents,
                 "state": e.get("state"),
                 "risk_owner": e.get("risk_owner"),
                 "expires_at": e.get("expires_at"),
+                # v2.12: approval metadata (who, when, escalation owner).
+                "approval": e.get("approval"),
+                "approval_state": e.get("approval_state", "unrecorded"),
             }
             for e in (report.get("exception_evaluations") or [])
         ],
+        # v2.5: IaC authority correlation evidence (Lane B review-only).
+        # Optional block: absent on scans without IaC sources or on
+        # pre-v2.5 reports. Verdicts cite both sides or are UNKNOWN.
+        "iac_correlations": _iac_correlations_entry(report),
+        # v2.10: kept whenever the scan built it, so a manifest baseline can
+        # tell "no delegation" from "not collected".
+        "delegation_graph": report.get("delegation_graph"),
+        "separation_of_duties": report.get("separation_of_duties"),
+        # v2.14 (contract 1.2.0): the baseline diff's review-only change
+        # blocks, so exports built from the manifest carry them. Null
+        # without a baseline.
+        "delegation_changes": _diff_block(report, "delegation_changes"),
+        "workload_identity_changes": _diff_block(report, "workload_identity_changes"),
+        # v2.15 (contract 1.3.0): who approved the --baseline manifest. Null
+        # without a baseline.
+        "baseline_approval": report.get("baseline_approval"),
         "summary": {
             "risk_score": trust.get("overall_ai_risk_score"),
             "severity_counts": severity_counts,
@@ -240,10 +301,19 @@ def build_manifest(report, *, project, scan_meta, safeai_meta, agents,
             "agent_count": len(agents),
             "component_count": len(report.get("components") or []),
             "dependency_count": len(report.get("dependency_inventory") or []),
+            "iac_grant_count": len((report.get("iac_correlations") or {}).get("grants") or []),
+            "iac_verdict_counts": ((report.get("iac_correlations") or {}).get("counts") or {}),
             "policy_decision": policy_decision or {"outcome": "warn", "reasons": ["No policy file supplied; default posture."]},
             "authority_change_counts": _authority_change_counts(report),
             "highest_change_class": (report.get("capability_diff") or {}).get(
                 "highest_change_class", "NO_CHANGE"),
+            # v2.7: evidence-quality metrics (informational; never gates).
+            "evidence_metrics": compute_evidence_metrics(
+                report.get("tool_surface"),
+                findings,
+                report.get("capability_diff"),
+                (report.get("iac_correlations") or {}).get("workload_identity"),
+            ),
         },
         # v1.2: the assurance boundary states what this scan verified and
         # what it structurally cannot. ``limitations`` is kept as the
